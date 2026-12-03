@@ -178,6 +178,11 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
 
   // Common Filters
   const [selectedBank, setSelectedBank] = useState<string>('ALL');
+  // Multi-select bank set, used only by the FBR & PRA tabs (other tabs keep
+  // the single selectedBank above). ['ALL'] or [] = all bank accounts.
+  const [selectedBanks, setSelectedBanks] = useState<string[]>(['ALL']);
+  const isBankMultiTab = activeReportTab === 'FBR' || activeReportTab === 'PRA';
+  const isAllBanksMulti = selectedBanks.length === 0 || selectedBanks.includes('ALL');
   const [bankSearchQuery, setBankSearchQuery] = useState<string>('');
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
@@ -417,6 +422,13 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     },
   ], []);
 
+  // Bank label for print headers: FBR/PRA multi tabs show the ticked codes.
+  const bankPrintLabel = isBankMultiTab
+    ? (isAllBanksMulti
+        ? 'ALL'
+        : selectedBanks.map((sb) => bankComboboxOptions.find((o) => o.value === sb)?.code || sb).join(', '))
+    : selectedBank;
+
   // Head Combobox Options & Categories
   const headCategories = useMemo(() => {
     const counts: Record<string, number> = { ALL: accountsStore.length + 1 };
@@ -509,8 +521,18 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   // Base Date & Bank Filter for General Vouchers (PAYEE, CHEQUE, AMOUNT)
   const filteredVouchers = useMemo(() => {
     return vouchers.filter((v) => {
-      // Bank filter
-      if (selectedBank !== 'ALL') {
+      // Bank filter — FBR/PRA tabs use the multi-select bank set; other tabs
+      // keep the single selectedBank.
+      if (isBankMultiTab) {
+        if (!isAllBanksMulti) {
+          const vBankKey = resolveBankKeyFromAccount(v.bankAccount);
+          const bankMatches = selectedBanks.some((sb) => {
+            const selBankKey = resolveBankKeyFromAccount(sb);
+            return vBankKey === selBankKey || v.bankAccount.toUpperCase().includes(sb.toUpperCase());
+          });
+          if (!bankMatches) return false;
+        }
+      } else if (selectedBank !== 'ALL') {
         const vBankKey = resolveBankKeyFromAccount(v.bankAccount);
         const selBankKey = resolveBankKeyFromAccount(selectedBank);
         const bankMatches = vBankKey === selBankKey || v.bankAccount.toUpperCase().includes(selectedBank.toUpperCase());
@@ -586,6 +608,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   }, [
     vouchers,
     selectedBank,
+    selectedBanks,
     fromDate,
     toDate,
     activeReportTab,
@@ -1022,7 +1045,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
               <span><strong>Institute:</strong> GVTI(W) Samanabad (Code: 33028)</span>
               ${isFbrTab ? `<span><strong>NTN:</strong> 9020301 (Withholding Agent)</span>` : ''}
               ${isPraTab ? `<span><strong>PNTN:</strong> 9020301-1 (Withholding Agent)</span>` : ''}
-              <span><strong>Bank Account:</strong> ${selectedBank}</span>
+              <span><strong>Bank Account:</strong> ${bankPrintLabel}</span>
               <span><strong>Period:</strong> ${buildPeriodLabel(fromDate, toDate)}</span>
               <span><strong>Generated:</strong> ${formatGeneratedTimestamp()}</span>
               <span><strong>Total Records:</strong> ${filteredVouchers.length}</span>
@@ -2305,6 +2328,14 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
                 onChange={(val) => {
                   setSelectedBank(val);
                 }}
+                multiSelect={isBankMultiTab}
+                selectedValues={selectedBanks}
+                onMultiChange={(vals) => {
+                  setSelectedBanks(vals);
+                }}
+                multiNoun="bank accounts"
+                multiBadge="ACCOUNTS"
+                multiBadgeSingle="1 ACCOUNT"
                 darkMode={darkMode}
                 categories={bankCategories}
               />
@@ -2323,9 +2354,26 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
                   <button
                     key={chip.val}
                     type="button"
-                    onClick={() => setSelectedBank(chip.val)}
+                    onClick={() => {
+                      if (isBankMultiTab) {
+                        if (chip.val === 'ALL') {
+                          setSelectedBanks(['ALL']);
+                        } else if (isAllBanksMulti) {
+                          setSelectedBanks([chip.val]);
+                        } else if (selectedBanks.includes(chip.val)) {
+                          const next = selectedBanks.filter((v) => v !== chip.val);
+                          setSelectedBanks(next.length === 0 ? ['ALL'] : next);
+                        } else {
+                          setSelectedBanks([...selectedBanks, chip.val]);
+                        }
+                      } else {
+                        setSelectedBank(chip.val);
+                      }
+                    }}
                     className={`px-1.5 py-0.5 text-[9px] font-mono font-bold rounded cursor-pointer transition-colors ${
-                      selectedBank === chip.val
+                      (isBankMultiTab
+                        ? (chip.val === 'ALL' ? isAllBanksMulti : selectedBanks.includes(chip.val))
+                        : selectedBank === chip.val)
                         ? 'bg-blue-600 text-white shadow-xs'
                         : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700'
                     }`}

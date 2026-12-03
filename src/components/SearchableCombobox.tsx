@@ -24,6 +24,10 @@ export interface SearchableComboboxProps {
   multiSelect?: boolean;
   selectedValues?: string[];
   onMultiChange?: (values: string[]) => void;
+  // Wording for the multi-select button (defaults keep the budget-head text)
+  multiNoun?: string;
+  multiBadge?: string;
+  multiBadgeSingle?: string;
   darkMode?: boolean;
   categories?: { label: string; value: string; count?: number }[];
   className?: string;
@@ -41,6 +45,9 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
   multiSelect = false,
   selectedValues = ['ALL'],
   onMultiChange,
+  multiNoun = 'budget heads',
+  multiBadge = 'HEADS',
+  multiBadgeSingle = '1 HEAD',
   darkMode = false,
   categories,
   className = '',
@@ -230,7 +237,7 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
           label: firstSelectedMultiOption?.label || activeMultiValues[0],
           subtitle: firstSelectedMultiOption?.subtitle,
           code: firstSelectedMultiOption?.code,
-          badge: firstSelectedMultiOption?.badge || '1 HEAD',
+          badge: firstSelectedMultiOption?.badge || multiBadgeSingle,
           badgeColor: firstSelectedMultiOption?.badgeColor || 'bg-blue-600 text-white',
           icon: firstSelectedMultiOption?.icon || '📑',
           canReset: true,
@@ -240,9 +247,9 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
       const firstCodeOrLabel = firstSelectedMultiOption?.code || firstSelectedMultiOption?.label || activeMultiValues[0];
       return {
         label: `${firstCodeOrLabel} +${activeMultiValues.length - 1} more`,
-        subtitle: `${activeMultiValues.length} budget heads selected`,
+        subtitle: `${activeMultiValues.length} ${multiNoun} selected`,
         code: undefined,
-        badge: `${activeMultiValues.length} HEADS`,
+        badge: `${activeMultiValues.length} ${multiBadge}`,
         badgeColor: 'bg-blue-600 text-white font-mono font-black',
         icon: '📑',
         canReset: true,
@@ -268,6 +275,9 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
     selectedOption,
     placeholder,
     value,
+    multiNoun,
+    multiBadge,
+    multiBadgeSingle,
   ]);
 
   return (
