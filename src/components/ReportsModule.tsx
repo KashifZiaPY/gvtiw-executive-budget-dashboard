@@ -2336,6 +2336,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
                 multiNoun="bank accounts"
                 multiBadge="ACCOUNTS"
                 multiBadgeSingle="1 ACCOUNT"
+                allTicked={true}
                 darkMode={darkMode}
                 categories={bankCategories}
               />
@@ -2359,12 +2360,19 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
                         if (chip.val === 'ALL') {
                           setSelectedBanks(['ALL']);
                         } else if (isAllBanksMulti) {
-                          setSelectedBanks([chip.val]);
+                          // All accounts ticked: clicking a chip removes just it.
+                          setSelectedBanks(
+                            bankComboboxOptions
+                              .filter((o) => o.value !== 'ALL' && o.value !== chip.val)
+                              .map((o) => o.value)
+                          );
                         } else if (selectedBanks.includes(chip.val)) {
                           const next = selectedBanks.filter((v) => v !== chip.val);
                           setSelectedBanks(next.length === 0 ? ['ALL'] : next);
                         } else {
-                          setSelectedBanks([...selectedBanks, chip.val]);
+                          const next = [...selectedBanks, chip.val];
+                          const totalAccounts = bankComboboxOptions.filter((o) => o.value !== 'ALL').length;
+                          setSelectedBanks(next.length >= totalAccounts ? ['ALL'] : next);
                         }
                       } else {
                         setSelectedBank(chip.val);
@@ -2372,7 +2380,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
                     }}
                     className={`px-1.5 py-0.5 text-[9px] font-mono font-bold rounded cursor-pointer transition-colors ${
                       (isBankMultiTab
-                        ? (chip.val === 'ALL' ? isAllBanksMulti : selectedBanks.includes(chip.val))
+                        ? (chip.val === 'ALL' ? isAllBanksMulti : isAllBanksMulti || selectedBanks.includes(chip.val))
                         : selectedBank === chip.val)
                         ? 'bg-blue-600 text-white shadow-xs'
                         : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700'

@@ -28,6 +28,9 @@ export interface SearchableComboboxProps {
   multiNoun?: string;
   multiBadge?: string;
   multiBadgeSingle?: string;
+  // When true, the ALL state shows every option ticked, and clicking one
+  // removes just it (start from all, untick the unwanted ones).
+  allTicked?: boolean;
   darkMode?: boolean;
   categories?: { label: string; value: string; count?: number }[];
   className?: string;
@@ -48,6 +51,7 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
   multiNoun = 'budget heads',
   multiBadge = 'HEADS',
   multiBadgeSingle = '1 HEAD',
+  allTicked = false,
   darkMode = false,
   categories,
   className = '',
@@ -70,6 +74,12 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
   const activeMultiValues = useMemo(() => {
     return isAllMultiSelected ? [] : selectedValues.filter((v) => v !== 'ALL');
   }, [isAllMultiSelected, selectedValues]);
+
+  // Every selectable value except the ALL pseudo-option (for allTicked mode)
+  const allOptionValues = useMemo(
+    () => options.filter((o) => o.value !== 'ALL').map((o) => o.value),
+    [options]
+  );
 
   // Find currently selected option for single-select mode
   const selectedOption = useMemo(() => {
@@ -150,12 +160,19 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
         onMultiChange?.(['ALL']);
       } else {
         if (isAllMultiSelected) {
-          onMultiChange?.([val]);
+          if (allTicked) {
+            // Every option is ticked: clicking one removes just it.
+            onMultiChange?.(allOptionValues.filter((v) => v !== val));
+          } else {
+            onMultiChange?.([val]);
+          }
         } else if (activeMultiValues.includes(val)) {
           const next = activeMultiValues.filter((v) => v !== val);
           onMultiChange?.(next.length === 0 ? ['ALL'] : next);
         } else {
-          onMultiChange?.([...activeMultiValues, val]);
+          const next = [...activeMultiValues, val];
+          // Re-ticking the last missing option returns to ALL.
+          onMultiChange?.(allTicked && next.length >= allOptionValues.length ? ['ALL'] : next);
         }
       }
       // In multi-select mode, do NOT close dropdown
@@ -439,7 +456,9 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
                 const isSelected = multiSelect
                   ? opt.value === 'ALL'
                     ? isAllMultiSelected
-                    : !isAllMultiSelected && activeMultiValues.includes(opt.value)
+                    : allTicked
+                      ? isAllMultiSelected || activeMultiValues.includes(opt.value)
+                      : !isAllMultiSelected && activeMultiValues.includes(opt.value)
                   : opt.value === value;
                 const isHighlighted = idx === highlightedIndex;
 
