@@ -31,6 +31,8 @@ export interface SearchableComboboxProps {
   // When true, the ALL state shows every option ticked, and clicking one
   // removes just it (start from all, untick the unwanted ones).
   allTicked?: boolean;
+  // Button label when nothing is selected (allTicked Clear state)
+  multiNoneLabel?: string;
   darkMode?: boolean;
   categories?: { label: string; value: string; count?: number }[];
   className?: string;
@@ -52,6 +54,7 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
   multiBadge = 'HEADS',
   multiBadgeSingle = '1 HEAD',
   allTicked = false,
+  multiNoneLabel = 'No Selection',
   darkMode = false,
   categories,
   className = '',
@@ -66,20 +69,30 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  // Multi-select status computation
-  const isAllMultiSelected = useMemo(() => {
-    return !selectedValues || selectedValues.length === 0 || selectedValues.includes('ALL');
-  }, [selectedValues]);
-
-  const activeMultiValues = useMemo(() => {
-    return isAllMultiSelected ? [] : selectedValues.filter((v) => v !== 'ALL');
-  }, [isAllMultiSelected, selectedValues]);
-
   // Every selectable value except the ALL pseudo-option (for allTicked mode)
   const allOptionValues = useMemo(
     () => options.filter((o) => o.value !== 'ALL').map((o) => o.value),
     [options]
   );
+
+  // Multi-select status computation. In allTicked mode an empty selection is
+  // a distinct "none selected" state (Clear), NOT all — mirroring the Fee
+  // Register course filter. Otherwise empty still means ALL.
+  const isAllMultiSelected = useMemo(() => {
+    if (!selectedValues) return true;
+    if (allTicked) {
+      return (
+        selectedValues.includes('ALL') ||
+        (allOptionValues.length > 0 && allOptionValues.every((v) => selectedValues.includes(v)))
+      );
+    }
+    return selectedValues.length === 0 || selectedValues.includes('ALL');
+  }, [selectedValues, allTicked, allOptionValues]);
+
+  const activeMultiValues = useMemo(() => {
+    if (isAllMultiSelected) return allTicked ? allOptionValues : [];
+    return (selectedValues || []).filter((v) => v !== 'ALL');
+  }, [isAllMultiSelected, selectedValues, allTicked, allOptionValues]);
 
   // Find currently selected option for single-select mode
   const selectedOption = useMemo(() => {
@@ -168,7 +181,8 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
           }
         } else if (activeMultiValues.includes(val)) {
           const next = activeMultiValues.filter((v) => v !== val);
-          onMultiChange?.(next.length === 0 ? ['ALL'] : next);
+          // allTicked: unticking the last one leaves an empty (none) selection
+          onMultiChange?.(allTicked ? next : next.length === 0 ? ['ALL'] : next);
         } else {
           const next = [...activeMultiValues, val];
           // Re-ticking the last missing option returns to ALL.
@@ -249,6 +263,18 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
           canReset: false,
         };
       }
+      if (allTicked && activeMultiValues.length === 0) {
+        // Clear state: nothing selected (distinct from ALL)
+        return {
+          label: multiNoneLabel,
+          subtitle: `0 ${multiNoun} selected`,
+          code: undefined,
+          badge: `0 ${multiBadge}`,
+          badgeColor: 'bg-slate-500 text-white font-mono font-black',
+          icon: '📑',
+          canReset: false,
+        };
+      }
       if (activeMultiValues.length === 1) {
         return {
           label: firstSelectedMultiOption?.label || activeMultiValues[0],
@@ -295,6 +321,8 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
     multiNoun,
     multiBadge,
     multiBadgeSingle,
+    allTicked,
+    multiNoneLabel,
   ]);
 
   return (
@@ -549,19 +577,51 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
                 </span>
               )}
             </span>
-            <div className="flex items-center gap-2">
-              {multiSelect && !isAllMultiSelected && (
-                <button
-                  type="button"
-                  onClick={() => onMultiChange?.(['ALL'])}
-                  className="text-blue-600 dark:text-blue-400 font-bold hover:underline cursor-pointer"
-                >
-                  Reset to ALL
-                </button>
+            <div className="flex items-center gap-1.5">
+              {multiSelect && allTicked ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onMultiChange?.(['ALL'])}
+                    className={`px-2 py-0.5 text-[10px] font-bold rounded cursor-pointer transition-colors whitespace-nowrap ${
+                      isAllMultiSelected
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    Select All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onMultiChange?.([])}
+                    className="px-2 py-0.5 text-[10px] font-bold rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer transition-colors whitespace-nowrap"
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsOpen(false)}
+                    className="px-2.5 py-0.5 text-[10px] font-bold rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer transition-colors whitespace-nowrap"
+                  >
+                    Done
+                  </button>
+                </>
+              ) : (
+                <>
+                  {multiSelect && !isAllMultiSelected && (
+                    <button
+                      type="button"
+                      onClick={() => onMultiChange?.(['ALL'])}
+                      className="text-blue-600 dark:text-blue-400 font-bold hover:underline cursor-pointer"
+                    >
+                      Reset to ALL
+                    </button>
+                  )}
+                  <span className="text-[9px] text-slate-400 dark:text-slate-500 hidden sm:inline">
+                    {multiSelect ? 'Click to toggle selection' : 'Use ↑↓ keys & Enter to select'}
+                  </span>
+                </>
               )}
-              <span className="text-[9px] text-slate-400 dark:text-slate-500 hidden sm:inline">
-                {multiSelect ? 'Click to toggle selection' : 'Use ↑↓ keys & Enter to select'}
-              </span>
             </div>
           </div>
         </div>

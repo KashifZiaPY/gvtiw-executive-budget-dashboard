@@ -182,7 +182,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   // the single selectedBank above). ['ALL'] or [] = all bank accounts.
   const [selectedBanks, setSelectedBanks] = useState<string[]>(['ALL']);
   const isBankMultiTab = activeReportTab === 'FBR' || activeReportTab === 'PRA';
-  const isAllBanksMulti = selectedBanks.length === 0 || selectedBanks.includes('ALL');
+  const isAllBanksMulti = selectedBanks.includes('ALL');
   const [bankSearchQuery, setBankSearchQuery] = useState<string>('');
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
@@ -424,9 +424,11 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
 
   // Bank label for print headers: FBR/PRA multi tabs show the ticked codes.
   const bankPrintLabel = isBankMultiTab
-    ? (isAllBanksMulti
-        ? 'ALL'
-        : selectedBanks.map((sb) => bankComboboxOptions.find((o) => o.value === sb)?.code || sb).join(', '))
+    ? (selectedBanks.length === 0
+        ? 'No Account Selected'
+        : isAllBanksMulti
+          ? 'ALL'
+          : selectedBanks.map((sb) => bankComboboxOptions.find((o) => o.value === sb)?.code || sb).join(', '))
     : selectedBank;
 
   // Head Combobox Options & Categories
@@ -2337,6 +2339,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
                 multiBadge="ACCOUNTS"
                 multiBadgeSingle="1 ACCOUNT"
                 allTicked={true}
+                multiNoneLabel="No Account Selected"
                 darkMode={darkMode}
                 categories={bankCategories}
               />
@@ -2367,8 +2370,8 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
                               .map((o) => o.value)
                           );
                         } else if (selectedBanks.includes(chip.val)) {
-                          const next = selectedBanks.filter((v) => v !== chip.val);
-                          setSelectedBanks(next.length === 0 ? ['ALL'] : next);
+                          // Unticking the last chip leaves the none (Clear) state
+                          setSelectedBanks(selectedBanks.filter((v) => v !== chip.val));
                         } else {
                           const next = [...selectedBanks, chip.val];
                           const totalAccounts = bankComboboxOptions.filter((o) => o.value !== 'ALL').length;
