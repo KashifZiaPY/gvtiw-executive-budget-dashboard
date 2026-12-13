@@ -25,6 +25,7 @@ import {
 import { syncLiveNsAndAaaHeadBudgets, getAaaHeadBudgetRows, isAaaBankAccount } from './headBalanceService';
 import { INITIAL_MASTER_VOUCHERS, MasterVoucher } from '../data/cashBookData';
 import { getDataHealth, hasCache, overallDataHealth, recordDataProblem, recordDataSuccess } from './dataHealth';
+import { stashHeadsSnapshot } from './privateShadow';
 
 const GOOGLE_SHEET_CSV_URL =
   'https://docs.google.com/spreadsheets/d/1wU3zS6BSrCJuFqio8Az7sKkCcwuTOSeJ8GRW7FhCRls/export?format=csv&gid=240736415';
@@ -120,6 +121,9 @@ export async function fetchLiveHeadWiseOpeningBalances(): Promise<Record<string,
         liveMap[code] = parseNum(openingVal);
       }
     }
+    // Shadow proof only (public stays displayed): stash the gviz rows this
+    // fetch actually consumed, only when they produced the live map.
+    if (Object.keys(liveMap).length) stashHeadsSnapshot('head-openings', rows, 'gviz');
   } catch (err) {
     console.warn('Error fetching live head-wise opening balances from Account Heads tab:', err);
   }

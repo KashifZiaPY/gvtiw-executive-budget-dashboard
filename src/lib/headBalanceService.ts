@@ -22,6 +22,7 @@ import {
 } from '../data/cashBookData';
 import { INITIAL_ACCOUNTS } from '../data/initialData';
 import { hasCache, recordDataProblem, recordDataSuccess } from './dataHealth';
+import { stashHeadsSnapshot } from './privateShadow';
 
 export interface HeadBudgetRow {
   sheetRow: number;
@@ -280,6 +281,7 @@ export async function fetchLiveHeadBudgets(gid: string): Promise<HeadBudgetRow[]
   const exportUrl = 'https://docs.google.com/spreadsheets/d/' + SPREADSHEET_ID + '/export?format=csv&gid=' + gid + '&_t=' + Date.now();
 
   let csvText = '';
+  let shadowRoute: 'gviz' | 'export' = 'gviz';
   try {
     const res = await fetch(gvizUrl);
     if (res.ok) {
@@ -288,6 +290,7 @@ export async function fetchLiveHeadBudgets(gid: string): Promise<HeadBudgetRow[]
   } catch {}
 
   if (!csvText) {
+    shadowRoute = 'export';
     try {
       const res = await fetch(exportUrl);
       if (res.ok) {
@@ -342,6 +345,9 @@ export async function fetchLiveHeadBudgets(gid: string): Promise<HeadBudgetRow[]
       } catch {}
     }
     recordDataSuccess(gid === AAA_SHEET_GID ? 'aaa-heads' : 'ns-heads', resultRows.length);
+    // Shadow proof only (public stays displayed): stash the parsed rows this
+    // fetch actually consumed, plus which route answered.
+    stashHeadsSnapshot(gid === AAA_SHEET_GID ? 'aaa-heads' : 'ns-heads', rows, shadowRoute);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('gvtiw_head_budgets_updated', { detail: { gid } }));
     }

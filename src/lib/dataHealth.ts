@@ -4,6 +4,11 @@ export interface DataSourceHealth {
   id: string; label: string; required: boolean; state: DataSourceState;
   lastSuccessAt: string | null; lastAttemptAt: string | null;
   rowCount: number | null; message: string;
+  // Shadow proof lives apart from message: the 20-second sync rewrites
+  // message to plain "Live" every cycle and must not erase the check.
+  // Counts/classes only, never figures. The health key keeps its
+  // gvtiw_live_ prefix, so Lock still clears it with the other caches.
+  shadowDetail: string | null; shadowCheckedAt: string | null;
 }
 const DEFS = [
   ['dashboard', 'Dashboard summary', true], ['head-openings', 'Head openings', true],
@@ -27,7 +32,8 @@ export function getDataHealth(): DataSourceHealth[] {
   return DEFS.map(([id, label, required]) => {
     const source = {
       id, label, required, state: 'seed', lastSuccessAt: null, lastAttemptAt: null,
-      rowCount: null, message: required ? 'Not checked yet' : 'Not opened yet', ...old[id],
+      rowCount: null, message: required ? 'Not checked yet' : 'Not opened yet',
+      shadowDetail: null, shadowCheckedAt: null, ...old[id],
     } as DataSourceHealth;
     source.label = label;
     // TFC is the BOP_TFC_RAW sheet tab, never portal-live; an unattempted
@@ -45,8 +51,10 @@ export function recordDataSuccess(id: string, rowCount: number | null = null) {
   update(id, { state: 'live', lastSuccessAt: now, lastAttemptAt: now, rowCount, message: id === 'tfc' ? 'Loaded from BOP_TFC_RAW sheet tab (not portal-live)' : 'Live' });
 }
 export function recordDataDetail(id: string, detail: string) {
-  const prev = getDataHealth().find((s) => s.id === id);
-  if (prev?.state === 'live') update(id, { message: `Live · ${detail}` });
+  // Separate shadow field only: state/message/warnings are untouched, so a
+  // shadow mismatch or failure can never raise a staff data warning, and a
+  // later sync success or problem cannot erase the check.
+  update(id, { shadowDetail: detail, shadowCheckedAt: new Date().toISOString() });
 }
 export function recordDataProblem(id: string, opts: { hasCache?: boolean; seed?: boolean; rowCount?: number | null; error?: unknown } = {}) {
   const prev = getDataHealth().find((s) => s.id === id);
