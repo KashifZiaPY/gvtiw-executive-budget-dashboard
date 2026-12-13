@@ -72,7 +72,7 @@ export const FY_MONTHS: MonthConfig[] = [
   { id: 'AUG', name: 'August 2026', short: 'Aug', recCol: 6, expCol: 24, startDate: '2026-08-01', endDate: '2026-08-31', displayRange: '01-Aug-2026 to 31-Aug-2026' },
   { id: 'SEP', name: 'September 2026', short: 'Sep', recCol: 7, expCol: 25, startDate: '2026-09-01', endDate: '2026-09-30', displayRange: '01-Sep-2026 to 30-Sep-2026' },
   { id: 'OCT', name: 'October 2026', short: 'Oct', recCol: 8, expCol: 26, startDate: '2026-10-01', endDate: '2026-10-31', displayRange: '01-Oct-2026 to 31-Oct-2026' },
-  { id: 'NOV', name: 'November 2026', short: 'Nov', recCol: 9, expCol: 27, startDate: '2026-11-01', endDate: '2026-11-30', displayRange: '01-Nov-2026 to 31-Nov-2026' },
+  { id: 'NOV', name: 'November 2026', short: 'Nov', recCol: 9, expCol: 27, startDate: '2026-11-01', endDate: '2026-11-30', displayRange: '01-Nov-2026 to 30-Nov-2026' },
   { id: 'DEC', name: 'December 2026', short: 'Dec', recCol: 10, expCol: 28, startDate: '2026-12-01', endDate: '2026-12-31', displayRange: '01-Dec-2026 to 31-Dec-2026' },
   { id: 'JAN', name: 'January 2027', short: 'Jan', recCol: 11, expCol: 29, startDate: '2027-01-01', endDate: '2027-01-31', displayRange: '01-Jan-2027 to 31-Jan-2027' },
   { id: 'FEB', name: 'February 2027', short: 'Feb', recCol: 12, expCol: 30, startDate: '2027-02-01', endDate: '2027-02-28', displayRange: '01-Feb-2027 to 28-Feb-2027' },

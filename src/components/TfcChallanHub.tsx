@@ -1122,6 +1122,16 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
       handleExportHardCashBookPdf();
       return;
     }
+    if (activeSubTab === 'FEE_REGISTER') {
+      // The fee register runs its own official print flow (browser Save-as-PDF).
+      setFeeRegisterPrintSignal((s) => s + 1);
+      return;
+    }
+    if (activeSubTab !== 'DATE_WISE_RECEIPTS' && activeSubTab !== 'MONTH_WISE_RECEIPTS' && activeSubTab !== 'OVERVIEW') {
+      // Soft CashBook / Course Matrix / Directory have no official PDF of
+      // their own — never substitute the receipts register PDF.
+      return;
+    }
     if (activeSubTab === 'OVERVIEW') {
       generateDistributionOverviewPdf({
         periodLabel: activePeriodLabel,
@@ -1735,14 +1745,20 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
             </button>
 
             {/* Download PDF for Active Report in Fee Hub */}
+            {(() => {
+              const noOwnPdf = ['CASHBOOK_GEN', 'COURSE_MATRIX', 'DIRECTORY'].includes(activeSubTab);
+              return (
             <button
               onClick={handleExportActivePdf}
-              className="px-3.5 py-2 bg-rose-700 hover:bg-rose-600 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
-              title={`Download official vector PDF report for active tab: ${getActiveReportLabel()}`}
+              disabled={noOwnPdf}
+              className={`px-3.5 py-2 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow-md transition-all ${noOwnPdf ? 'bg-slate-600/60 opacity-60 cursor-not-allowed' : 'bg-rose-700 hover:bg-rose-600 cursor-pointer'}`}
+              title={noOwnPdf ? `${getActiveReportLabel()} has no official PDF report of its own` : `Download official vector PDF report for active tab: ${getActiveReportLabel()}`}
             >
               <FileText className="w-3.5 h-3.5 text-rose-200" />
-              <span>Download PDF ({getActiveReportLabel()})</span>
+              <span>{noOwnPdf ? `No PDF for ${getActiveReportLabel()}` : `Download PDF (${getActiveReportLabel()})`}</span>
             </button>
+              );
+            })()}
 
             <button
               onClick={handleExportCSV}

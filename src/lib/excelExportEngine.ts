@@ -335,8 +335,8 @@ export async function exportReconciliationExcel(p: ReconExportParams): Promise<v
   diffLabel.font = { name: 'Arial', size: 10, bold: true, color: { argb: COLORS.ALERT_RED } };
 
   const diffCell = ws.getCell(`G${diffRow}`);
-  // Live formula: CashBook Balance - Bank Statement Balance
-  diffCell.value = { formula: `G${reconBoxStart}-G${bankBalRow}` };
+  // Live formula: Bank Statement Balance - Cash Book Balance (screen definition)
+  diffCell.value = { formula: `G${bankBalRow}-G${reconBoxStart}` };
   diffCell.numFmt = NUM_FORMAT_CURRENCY;
   diffCell.font = { name: 'Arial', size: 11, bold: true, color: { argb: COLORS.ALERT_RED } };
 
@@ -721,6 +721,7 @@ export interface CashBookExportParams {
   closingBalance: number;
   groups: CashBookExportGroup[];
   filename: string;
+  filtered?: { criteriaText: string; visibleCount: number; totalCount: number };
 }
 
 export async function exportCashBookStatementExcel(p: CashBookExportParams): Promise<void> {
@@ -743,6 +744,16 @@ export async function exportCashBookStatementExcel(p: CashBookExportParams): Pro
   t2.font = { name: 'Arial', size: 10.5, bold: true, color: { argb: COLORS.WHITE } };
   t2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.NAVY_HEADER } };
   t2.alignment = { horizontal: 'center', vertical: 'middle' };
+
+  if (p.filtered) {
+    ws.mergeCells('A3:J3');
+    const w = ws.getCell('A3');
+    w.value = `FILTERED EXTRACT — NOT THE COMPLETE STATEMENT (${p.filtered.visibleCount} OF ${p.filtered.totalCount} ENTRIES) • Filters: ${p.filtered.criteriaText}`;
+    w.font = { name: 'Arial', size: 9.5, bold: true, color: { argb: '92400E' } };
+    w.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFBEB' } };
+    w.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    ws.getRow(3).height = 30;
+  }
 
   const headers = [
     'Sr #',
@@ -833,12 +844,12 @@ export async function exportCashBookStatementExcel(p: CashBookExportParams): Pro
   // Grand Totals
   const totRow = ws.getRow(currRow);
   ws.mergeCells(`A${currRow}:G${currRow}`);
-  totRow.getCell(1).value = 'GRAND TOTALS (Rs.)';
+  totRow.getCell(1).value = p.filtered ? `FILTERED TOTALS — VISIBLE ENTRIES ONLY (${p.filtered.visibleCount} OF ${p.filtered.totalCount})` : 'GRAND TOTALS (Rs.)';
   totRow.getCell(1).font = { name: 'Arial', size: 9.5, bold: true };
   totRow.getCell(1).alignment = { horizontal: 'right' };
 
-  totRow.getCell(8).value = { formula: `SUM(H${dataRowStart}:H${dataRowEnd})` };
-  totRow.getCell(9).value = { formula: `SUM(I${dataRowStart}:I${dataRowEnd})` };
+  totRow.getCell(8).value = dataRowEnd >= dataRowStart ? { formula: `SUM(H${dataRowStart}:H${dataRowEnd})` } : 0;
+  totRow.getCell(9).value = dataRowEnd >= dataRowStart ? { formula: `SUM(I${dataRowStart}:I${dataRowEnd})` } : 0;
   totRow.getCell(10).value = '';
 
   [8, 9].forEach((c) => {
@@ -855,11 +866,11 @@ export async function exportCashBookStatementExcel(p: CashBookExportParams): Pro
   // Closing Balance Row with Formula
   const closeRow = ws.getRow(currRow);
   ws.mergeCells(`A${currRow}:G${currRow}`);
-  closeRow.getCell(1).value = 'CLOSING BALANCE CARRIED FORWARD (c/d)';
+  closeRow.getCell(1).value = p.filtered ? 'Balances are ledger running balances — no closing balance for a filtered extract' : 'CLOSING BALANCE CARRIED FORWARD (c/d)';
   closeRow.getCell(1).font = { name: 'Arial', size: 10, bold: true, color: { argb: COLORS.NAVY_HEADER } };
   closeRow.getCell(1).alignment = { horizontal: 'right' };
 
-  closeRow.getCell(10).value = { formula: `J5+H${currRow - 1}-I${currRow - 1}` };
+  closeRow.getCell(10).value = p.filtered ? '—' : { formula: `J5+H${currRow - 1}-I${currRow - 1}` };
   closeRow.getCell(10).numFmt = NUM_FORMAT_CURRENCY;
   closeRow.getCell(10).font = { name: 'Arial', size: 10.5, bold: true, color: { argb: COLORS.NAVY_HEADER } };
 
@@ -1640,6 +1651,8 @@ export async function exportNsOwnWorkingExcel(p: NsOwnWorkingExcelParams): Promi
 
   const NUM_FMT_FINANCIAL = '#,##0;[Red](#,##0);"-"';
 
+  // Totals are the screen/print figures passed in (selected months may go
+  // beyond the Jul-Sep detail columns) — never re-summed from Jul-Sep here.
   let currRow = 7;
 
   for (const r of p.rows) {
@@ -1689,13 +1702,13 @@ export async function exportNsOwnWorkingExcel(p: NsOwnWorkingExcelParams): Promi
       row.getCell(5).value = rJul;
       row.getCell(6).value = rAug;
       row.getCell(7).value = rSep;
-      row.getCell(8).value = { formula: `SUM(E${currRow}:G${currRow})` };
-      row.getCell(9).value = { formula: `D${currRow}+H${currRow}` };
+      row.getCell(8).value = parseRowAmount(r.totReceipts);
+      row.getCell(9).value = parseRowAmount(r.totalBudget);
       row.getCell(10).value = eJul;
       row.getCell(11).value = eAug;
       row.getCell(12).value = eSep;
-      row.getCell(13).value = { formula: `SUM(J${currRow}:L${currRow})` };
-      row.getCell(14).value = { formula: `I${currRow}-M${currRow}` };
+      row.getCell(13).value = parseRowAmount(r.totExp);
+      row.getCell(14).value = parseRowAmount(r.balance);
 
       row.height = 22;
 
@@ -1737,13 +1750,13 @@ export async function exportNsOwnWorkingExcel(p: NsOwnWorkingExcelParams): Promi
       row.getCell(5).value = rJul;
       row.getCell(6).value = rAug;
       row.getCell(7).value = rSep;
-      row.getCell(8).value = { formula: `SUM(E${currRow}:G${currRow})` };
-      row.getCell(9).value = { formula: `D${currRow}+H${currRow}` };
+      row.getCell(8).value = parseRowAmount(r.totReceipts);
+      row.getCell(9).value = parseRowAmount(r.totalBudget);
       row.getCell(10).value = eJul;
       row.getCell(11).value = eAug;
       row.getCell(12).value = eSep;
-      row.getCell(13).value = { formula: `SUM(J${currRow}:L${currRow})` };
-      row.getCell(14).value = { formula: `I${currRow}-M${currRow}` };
+      row.getCell(13).value = parseRowAmount(r.totExp);
+      row.getCell(14).value = parseRowAmount(r.balance);
 
       row.height = 24;
 
@@ -1783,13 +1796,13 @@ export async function exportNsOwnWorkingExcel(p: NsOwnWorkingExcelParams): Promi
     row.getCell(5).value = parseRowAmount(r.recJul);
     row.getCell(6).value = parseRowAmount(r.recAug);
     row.getCell(7).value = parseRowAmount(r.recSep);
-    row.getCell(8).value = { formula: `SUM(E${currRow}:G${currRow})` };
-    row.getCell(9).value = { formula: `D${currRow}+H${currRow}` };
+    row.getCell(8).value = parseRowAmount(r.totReceipts);
+    row.getCell(9).value = parseRowAmount(r.totalBudget);
     row.getCell(10).value = parseRowAmount(r.expJul);
     row.getCell(11).value = parseRowAmount(r.expAug);
     row.getCell(12).value = parseRowAmount(r.expSep);
-    row.getCell(13).value = { formula: `SUM(J${currRow}:L${currRow})` };
-    row.getCell(14).value = { formula: `I${currRow}-M${currRow}` };
+    row.getCell(13).value = parseRowAmount(r.totExp);
+    row.getCell(14).value = parseRowAmount(r.balance);
 
     for (let i = 1; i <= 14; i++) {
       const cell = row.getCell(i);

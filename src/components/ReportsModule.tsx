@@ -16,6 +16,7 @@ import { PaymentApprovalForm } from './PaymentApprovalForm';
 import { formatPKR, formatPakistaniDate, downloadCSVContent } from '../lib/formatters';
 import {
   CashBookStatementView,
+  StatementFilteredExport,
 } from './CashBookStatementView';
 import { TfcChallanHub } from './TfcChallanHub';
 import type { TfcSubTab } from './TfcChallanHub';
@@ -215,19 +216,24 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   // Date Preset Handlers
   const applyPreset = (type: 'thisMonth' | 'lastMonth' | 'fy' | 'all') => {
     const now = new Date();
+    // Local calendar date, never toISOString(): local midnight in
+    // Asia/Karachi is still the previous day in UTC, which lost the
+    // month's last day.
+    const localIso = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     setFromDateError(null);
     setToDateError(null);
     if (type === 'thisMonth') {
       const y = now.getFullYear();
       const m = String(now.getMonth() + 1).padStart(2, '0');
       setFromDate(`${y}-${m}-01`);
-      setToDate(new Date(y, now.getMonth() + 1, 0).toISOString().slice(0, 10));
+      setToDate(localIso(new Date(y, now.getMonth() + 1, 0)));
     } else if (type === 'lastMonth') {
       const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
       const y = prevMonthDate.getFullYear();
       const m = String(prevMonthDate.getMonth() + 1).padStart(2, '0');
       setFromDate(`${y}-${m}-01`);
-      setToDate(new Date(now.getFullYear(), now.getMonth(), 0).toISOString().slice(0, 10));
+      setToDate(localIso(new Date(now.getFullYear(), now.getMonth(), 0)));
     } else if (type === 'fy') {
       const currentYear = now.getFullYear();
       const currentMonth = now.getMonth(); // 0 = Jan, 6 = Jul
@@ -1493,7 +1499,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     downloadCSVContent(csvContent, `GVTIW_CashBook_Statement_${new Date().toISOString().slice(0, 10)}.csv`);
   };
 
-  const handleExportCashBookCSV = async (data: CashBookStatementData) => {
+  const handleExportCashBookCSV = async (data: CashBookStatementData, filtered?: StatementFilteredExport) => {
     try {
       await exportCashBookStatementExcel({
         isConsolidated: data.isConsolidated,
@@ -1501,6 +1507,9 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
         totalReceipts: data.totalReceipts,
         totalPayments: data.totalPayments,
         closingBalance: data.closingBalance,
+        filtered: filtered
+          ? { criteriaText: filtered.criteriaText, visibleCount: filtered.visibleCount, totalCount: filtered.totalCount }
+          : undefined,
         groups: data.groups.map((g) => ({
           accountKey: g.accountKey,
           meta: g.meta,
@@ -1508,7 +1517,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           totalReceipts: g.totalReceipts,
           totalPayments: g.totalPayments,
           closingBalance: g.closingBalance,
-          rows: g.rows.map((r) => {
+          rows: (filtered ? filtered.groups.find((x) => x.accountKey === g.accountKey)?.rows || [] : g.rows).map((r) => {
             const billText = formatCashBookBillInfo(r.billNo, r.billDate);
             const particularsWithBill = r.particulars
               ? `${r.particulars}${billText ? `\n${billText}` : ''}`
@@ -1528,11 +1537,16 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
             };
           }),
         })),
-        filename: `GVTIW_CashBook_Statement_${new Date().toISOString().slice(0, 10)}.xlsx`,
+        filename: `GVTIW_CashBook_Statement${filtered ? '_FILTERED_EXTRACT' : ''}_${new Date().toISOString().slice(0, 10)}.xlsx`,
       });
     } catch (err) {
-      console.error('Error generating Cash Book Excel, falling back to CSV:', err);
-      exportCashBookCSVFallback(data);
+      console.error('Error generating Cash Book Excel:', err);
+      if (filtered) {
+        // Never substitute the complete CSV for a filtered extract.
+        alert('Filtered Excel could not be generated. No complete statement was substituted — please try again.');
+      } else {
+        exportCashBookCSVFallback(data);
+      }
     }
   };
 
@@ -2620,7 +2634,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           customGvtiwLogo={customGvtiwLogo}
           customTevtaLogo={customTevtaLogo}
           onPrint={() => handlePrintCashBook(cashBookStatementData)}
-          onExportCSV={() => handleExportCashBookCSV(cashBookStatementData)}
+          onExportCSV={(filtered) => handleExportCashBookCSV(cashBookStatementData, filtered)}
           onOpenPAF={handleOpenPAFByVoucherNo}
         />
       )}

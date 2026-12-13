@@ -103,13 +103,13 @@ export const BANK_ACCOUNT_LABELS: Record<
   SEC: {
     name: 'Security Deposits Account',
     short: 'SEC (Securities)',
-    defaultAccountNo: '6580027832200033',
+    defaultAccountNo: '6580027832200044',
     bankName: 'The Bank of Punjab',
   },
   SC: {
     name: 'Short Course Account',
     short: 'SC (Short Courses)',
-    defaultAccountNo: '6580027832200044',
+    defaultAccountNo: '6580027832200033',
     bankName: 'The Bank of Punjab',
   },
   AA: {

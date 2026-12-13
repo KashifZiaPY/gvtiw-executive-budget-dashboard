@@ -36,13 +36,20 @@ import {
 import { OFFICIAL_SIGNATORIES } from '../types';
 import { AccountHeadDisplay } from './AccountHeadTag';
 
+export interface StatementFilteredExport {
+  criteriaText: string;
+  visibleCount: number;
+  totalCount: number;
+  groups: Array<{ accountKey: string; rows: CashBookStatementRow[] }>;
+}
+
 interface CashBookStatementViewProps {
   data: CashBookStatementData;
   darkMode: boolean;
   customGvtiwLogo?: string | null;
   customTevtaLogo?: string | null;
   onPrint: () => void;
-  onExportCSV: () => void;
+  onExportCSV: (filtered?: StatementFilteredExport) => void;
   onOpenPAF?: (voucherNo: string) => void;
 }
 
@@ -62,8 +69,8 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
   /* ------------------------------------------------------------------ */
   /* HEADER FILTERS (display-only): they choose which already-computed  */
   /* rows are shown. Balances are NEVER recomputed here — every visible */
-  /* row keeps its true ledger running balance, and the official Print  */
-  /* / Excel exports always use the complete statement data.           */
+  /* row keeps its true ledger running balance. Print and Excel are    */
+  /* smart: complete official unfiltered, labeled extract filtered.   */
   /* ------------------------------------------------------------------ */
   const [openFilter, setOpenFilter] = useState<string | null>(null);
   const [fltMonths, setFltMonths] = useState<Set<string> | null>(null);
@@ -692,16 +699,30 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
           </button>
 
           <button
-            onClick={onExportCSV}
+            onClick={() =>
+              onExportCSV(
+                anyFilterActive
+                  ? {
+                      criteriaText,
+                      visibleCount: visibleTxRows.length,
+                      totalCount: totalTxCount,
+                      groups: visibleByGroup.map(({ group, rows }) => ({
+                        accountKey: group.accountKey,
+                        rows: rows.filter((r) => !isSpecialRow(r)),
+                      })),
+                    }
+                  : undefined
+              )
+            }
             className={`px-3 py-1.5 text-xs font-bold rounded-lg border flex items-center gap-1.5 cursor-pointer transition-colors ${
               darkMode
                 ? 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-200'
                 : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-800'
             }`}
-            title="Download structured Excel workbook (.xlsx) with formulas"
+            title={anyFilterActive ? 'Filters are active — exports the labeled filtered extract only. Clear filters for the complete statement.' : 'Download structured Excel workbook (.xlsx) with formulas'}
           >
             <Download className="w-3.5 h-3.5 text-emerald-500" />
-            <span>Export Excel</span>
+            <span>{anyFilterActive ? 'Export Filtered Excel' : 'Export Excel'}</span>
           </button>
           {/* ONE smart print button: unfiltered it prints the complete official
               statement; while any header filter is active it switches (label +
