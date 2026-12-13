@@ -9,7 +9,8 @@ import {
   COURSE_TITLE_MAP,
   PRESCRIBED_COURSE_FEE_MAP,
 } from '../data/tfcChallanData';
-import { formatPKR } from '../lib/formatters';
+import { formatPKR, reportFaceLine } from '../lib/formatters';
+import { addReportInfoSheet } from '../lib/excelExportEngine';
 import { generateFeeRegisterPdf } from '../lib/tfcPdfGenerator';
 import { TfcCourseMultiSelect } from './TfcCourseMultiSelect';
 import {
@@ -1770,7 +1771,7 @@ export const TfcFeeRegisterView: React.FC<TfcFeeRegisterViewProps> = ({
         ]);
         sigRow3.font = { bold: true, size: 8, color: { argb: 'FF64748B' } };
 
-        const buffer = await workbook.xlsx.writeBuffer();
+        addReportInfoSheet(workbook); const buffer = await workbook.xlsx.writeBuffer();
         const blob = new Blob([buffer], {
           type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         });
@@ -2066,7 +2067,7 @@ export const TfcFeeRegisterView: React.FC<TfcFeeRegisterViewProps> = ({
       ]);
       sigRow3.font = { bold: true, size: 8, color: { argb: 'FF64748B' } };
 
-      const buffer = await workbook.xlsx.writeBuffer();
+      addReportInfoSheet(workbook); const buffer = await workbook.xlsx.writeBuffer();
       const blob = new Blob([buffer], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
@@ -3689,6 +3690,7 @@ export const TfcFeeRegisterView: React.FC<TfcFeeRegisterViewProps> = ({
             </div>
           </div>
 
+          <p className="text-[9px] text-slate-600 mb-2">{reportFaceLine({period:activePeriodLabel,filters:tradeFilterLabel,rows:activeGrandTotal.totalTrainees,basis:'Paid challans; portal fee breakdown components',source:'BOP TFC Fee Register'})}</p>
           {/* Print Table (Ink Efficient: Crisp borders, high contrast, clean headers, zero ink waste) */}
           <table className="w-full text-[8px] border-collapse border border-slate-700 text-black">
             <thead>

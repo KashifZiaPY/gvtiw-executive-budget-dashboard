@@ -207,6 +207,7 @@ export const SingleHeadExpenditureReportSection: React.FC<SingleHeadExpenditureR
         </div>
       )}
 
+      {(data.matchWarnings||[]).map(w=><div key={w} className="border-2 border-amber-600 bg-amber-50 text-amber-950 rounded-xl p-3 text-xs font-bold">⚠ {w}</div>)}
       {/* ------------------------------------------------------------- */}
       {/* 2. 4 FINANCIAL KPI METRIC CARDS                                */}
       {/* ------------------------------------------------------------- */}

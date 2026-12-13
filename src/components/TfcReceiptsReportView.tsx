@@ -8,7 +8,8 @@ import {
   ChallanFeeBreakdown,
   COURSE_TITLE_MAP,
 } from '../data/tfcChallanData';
-import { formatPKR } from '../lib/formatters';
+import { formatPKR, reportFaceLine } from '../lib/formatters';
+import { addReportInfoSheet } from '../lib/excelExportEngine';
 import { generateReceiptsRegisterPdf } from '../lib/tfcPdfGenerator';
 import { TfcCourseMultiSelect } from './TfcCourseMultiSelect';
 import { TfcReceiptDrilldownTable } from './TfcReceiptDrilldownTable';
@@ -1066,7 +1067,7 @@ export const TfcReceiptsReportView: React.FC<TfcReceiptsReportViewProps> = ({
       ];
 
       // Download
-      const buffer = await workbook.xlsx.writeBuffer();
+      addReportInfoSheet(workbook); const buffer = await workbook.xlsx.writeBuffer();
       const blob = new Blob([buffer], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
@@ -2460,6 +2461,7 @@ export const TfcReceiptsReportView: React.FC<TfcReceiptsReportViewProps> = ({
             </div>
           </div>
 
+          <p className="text-[9px] text-slate-600 mb-2">{reportFaceLine({period:activePeriodLabel,filters:activeCourses.includes('ALL')?'All courses':activeCourses.join(', '),rows:filteredChallans.length,basis:'Institute amount = breakdown institute share (75% PF + security + board + short course + TUV/other), not cap-adjusted transfers',source:'BOP TFC Receipts'})}</p>
           {/* Table */}
           <table className="w-full text-[9px] border-collapse border border-slate-400">
             <thead>

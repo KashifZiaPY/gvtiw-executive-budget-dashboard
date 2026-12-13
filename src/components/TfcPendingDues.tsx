@@ -8,6 +8,7 @@ import {
   PRESCRIBED_COURSE_FEE_MAP,
 } from '../data/tfcChallanData';
 import { TfcCourseMultiSelect } from './TfcCourseMultiSelect';
+import { reportFaceLine } from '../lib/formatters';
 
 /**
  * Pending Dues / Fee Report — BOP Fee Challan Hub sub-tab.
@@ -276,6 +277,12 @@ export const TfcPendingDues: React.FC<TfcPendingDuesProps> = ({
     [tradeDues, periodChallans]
   );
 
+  const unknownTrades = useMemo(() => {
+    const m = new Map<string,{count:number;amount:number}>();
+    periodChallans.filter(c=>!TRADE_ORDER.includes(c.courseAbbreviation)).forEach(c=>{const k=c.courseAbbreviation||'(blank)';const x=m.get(k)||{count:0,amount:0};x.count++;x.amount+=c.totalAmount||0;m.set(k,x);});
+    return [...m.entries()];
+  }, [periodChallans]);
+  const unknownTradeText = unknownTrades.length ? `UNKNOWN TRADE — not in Pending Dues fee map, excluded: ${unknownTrades.map(([k,v])=>`${k} (${v.count} challans, Rs. ${fmt(v.amount)})`).join('; ')}` : '';
   const includedNames = effectiveTrades.map((c) => `${c} — ${COURSE_TITLE_MAP[c] || c}`);
   const excludedNames = availableTrades
     .filter((c) => !effectiveTrades.includes(c))
@@ -501,6 +508,7 @@ export const TfcPendingDues: React.FC<TfcPendingDuesProps> = ({
         </div>
       </div>
 
+      {unknownTradeText && <div className="border-2 border-amber-600 bg-amber-50 text-amber-950 rounded-xl p-3 text-xs font-black">⚠ {unknownTradeText}</div>}
       {/* Scope banner */}
       {!noneSelected && (
         <div className={`rounded-xl border px-4 py-3 text-xs leading-relaxed ${
@@ -612,7 +620,9 @@ export const TfcPendingDues: React.FC<TfcPendingDuesProps> = ({
                 <strong>Complete report — all {availableTrades.length} trades</strong>
               )}
               <br />Report Generated: {generatedOn}
+              <br />{reportFaceLine({period:periodLabel,filters:effectiveTrades.join(', '),rows:totals.periodChallans,basis:'Prescribed fee × 25/trade; excess ignored',source:'BOP TFC Pending Dues'})}
             </div>
+            {unknownTradeText && <div style={{border:'2px solid #b45309',background:'#fffbeb',color:'#451a03',padding:8,fontWeight:800,fontSize:11,marginBottom:8}}>⚠ {unknownTradeText}</div>}
 
             {!noneSelected && (
               <>

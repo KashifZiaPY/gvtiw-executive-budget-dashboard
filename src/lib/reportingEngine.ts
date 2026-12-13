@@ -10,7 +10,7 @@ import {
 } from '../data/cashBookData';
 import { AccountHead, OFFICIAL_SIGNATORIES } from '../types';
 import { INITIAL_ACCOUNTS } from '../data/initialData';
-import { format12HourDate, formatPakistaniDate } from './formatters';
+import { format12HourDate, formatPakistaniDate, reportFaceLine } from './formatters';
 import { formatHeadToHtml } from '../components/AccountHeadTag';
 
 export interface CashBookStatementRow {
@@ -89,6 +89,7 @@ export interface HeadExpenditureStatementData {
   isGroupedAllHeads: boolean;
   groups: HeadExpenditureGroup[];
   allRows: CashBookStatementRow[];
+  matchWarnings?: string[];
 }
 
 /**
@@ -118,6 +119,25 @@ export function resolveBankKeyFromAccount(accountStr?: string): BankAccountKey {
   if (s.includes('SHORT') || s.includes('SC')) return 'SC';
   if (s.includes('AAA') || s.includes('DISTRICT') || s.includes('AA')) return 'AA';
   return 'NS';
+}
+
+/** Voucher banks: exact known names/keys/selectors only. Unknown returns
+ *  null so reports exclude and warn — never silently book it to NS. */
+export function resolveKnownBankKey(accountStr?: string): BankAccountKey | null {
+  const s = (accountStr || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  const map: Record<string, BankAccountKey> = {
+    NS:'NS','NON SALARY':'NS','NON-SALARY':'NS','PAYMENT OF NON SALARY EXPENDITURES FOR 2026-2027':'NS',
+    PF:'PF','PUPIL FUNDS':'PF','PAYMENT OF PUPIL FUNDS FOR 2026-2027':'PF',
+    FC:'FC','FEE COLLECTION':'FC','TFC':'FC','PAYMENT OF TEVTA FEE COLLECTION FOR 2026-2027':'FC',
+    SEC:'SEC',SECURITIES:'SEC','PAYMENT OF SECURITIES FOR 2026-2027':'SEC',
+    SC:'SC','SHORT COURSE':'SC','PAYMENT OF SHORT COURSE FOR 2026-2027':'SC',
+    AA:'AA',AAA:'AA','PAYMENT OF AAA FOR 2026-2027':'AA',
+  };
+  return map[s] || null;
+}
+export function unknownBankWarning(vouchers: {bankAccount?: string; voucherNo?: string; srNo?: number}[]): string {
+  const bad = vouchers.filter(v => v.bankAccount?.trim() && !resolveKnownBankKey(v.bankAccount));
+  return bad.length ? `UNKNOWN BANK — ${bad.length} voucher(s) excluded from bank reports, never booked to NS: ${bad.map(v=>`${v.voucherNo||('Sr '+v.srNo)} (${v.bankAccount})`).join('; ')}` : '';
 }
 
 /** Days in a real calendar month (monthIndex0 is 0-based). Used to reject
@@ -477,7 +497,8 @@ export function buildRawCashBookItems(
 
   // 2. Decompose active vouchers into cashbook components
   for (const v of vouchers) {
-    const key = resolveBankKeyFromAccount(v.bankAccount);
+    const key = resolveKnownBankKey(v.bankAccount);
+    if (!key) continue; // unknown bank: excluded + warned, never NS
     const dateStr = v.chequeDate || v.billDate || '03-Jul-2026';
     const dateTs = parseDateToTimestamp(dateStr);
     const vNoStr = v.voucherNo || `V#${v.srNo}`;
@@ -772,7 +793,7 @@ export function generateHeadExpenditureStatementData(
 
   // Build target list of heads
   let targetHeads: AccountHead[] = [];
-  if (isGroupedAllHeads) {
+  if (isGroupedAllHeads && !searchQuery?.trim()) {
     targetHeads = [...canonicalAccounts];
   } else {
     const selNorm = normalizeHeadString(selectedHead);
@@ -858,6 +879,7 @@ export function generateHeadExpenditureStatementData(
   const allRows: CashBookStatementRow[] = [];
 
   let grandAllocation = 0;
+  const voucherHeadMatches = new Map<number,string[]>();
   let grandReceiptsReappr = 0;
   let grandExpenditure = 0;
   let totalTxCount = 0;
@@ -965,9 +987,11 @@ export function generateHeadExpenditureStatementData(
     let stage2HeadCount = 0;
 
     const allHeadVouchers = vouchers.filter((v) => {
+      if (!resolveKnownBankKey(v.bankAccount)) return false;
       // Respect selected bank filter (using canonical key mapping or case-insensitive substring)
       if (selectedBank !== 'ALL') {
-        const vBankKey = resolveBankKeyFromAccount(v.bankAccount);
+        const vBankKey = resolveKnownBankKey(v.bankAccount);
+        if (!vBankKey) return false;
         const selBankKey = resolveBankKeyFromAccount(selectedBank);
         const bankMatches = vBankKey === selBankKey || v.bankAccount.toUpperCase().includes(selectedBank.toUpperCase());
         if (!bankMatches) {
@@ -1061,6 +1085,8 @@ export function generateHeadExpenditureStatementData(
 
       return false;
     });
+
+    allHeadVouchers.forEach(v=>voucherHeadMatches.set(v.srNo,[...(voucherHeadMatches.get(v.srNo)||[]),acc.code]));
 
     // 2. Collect all receipts matching this head
     const allHeadReceipts = allAvailableReceipts.filter((r) => {
@@ -1220,7 +1246,7 @@ export function generateHeadExpenditureStatementData(
       } else if (vTs <= toTs) {
         stage3InPeriodCount++;
         stage3InPeriodSum += amt;
-        const bankKey = resolveBankKeyFromAccount(v.bankAccount);
+        const bankKey = resolveKnownBankKey(v.bankAccount)!;
         inPeriodTransactions.push({
           id: `HEAD-${acc.code}-V${v.srNo}`,
           date: vDateStr,
@@ -1254,7 +1280,7 @@ export function generateHeadExpenditureStatementData(
       return 0;
     });
 
-    const allocation = acc.opening || 0;
+    const allocation = (acc.opening || 0) + (acc.reappr || 0); // like Dashboard
     const effectiveOpeningAllocation = allocation + prePeriodReceipts - prePeriodExpenditure;
     let runningBudget = effectiveOpeningAllocation;
     let inPeriodReceiptsSum = 0;
@@ -1321,6 +1347,15 @@ export function generateHeadExpenditureStatementData(
   }
 
   const grandClosing = Math.round((grandAllocation + grandReceiptsReappr - grandExpenditure) * 100) / 100;
+  const matchWarnings: string[] = [];
+  if (isGroupedAllHeads) {
+    const known = vouchers.filter(v=>resolveKnownBankKey(v.bankAccount) && (selectedBank==='ALL' || resolveKnownBankKey(v.bankAccount)===resolveBankKeyFromAccount(selectedBank)));
+    const unmatched = known.filter(v=>!voucherHeadMatches.has(v.srNo));
+    const doubled = known.filter(v=>(voucherHeadMatches.get(v.srNo)||[]).length>1);
+    if (unmatched.length) matchWarnings.push(`UNMATCHED HEAD — ${unmatched.length} voucher(s) in no head: ${unmatched.map(v=>`${v.voucherNo||('Sr '+v.srNo)} (${v.accountHead})`).join('; ')}`);
+    if (doubled.length) matchWarnings.push(`DOUBLE-MATCHED HEAD — ${doubled.length} voucher(s) in more than one head: ${doubled.map(v=>`${v.voucherNo||('Sr '+v.srNo)} (${(voucherHeadMatches.get(v.srNo)||[]).join('/')})`).join('; ')}`);
+  }
+  const ub = unknownBankWarning(vouchers); if (ub) matchWarnings.push(ub);
 
   let title = 'HEAD-WISE EXPENDITURE STATEMENT';
   let subtitle = searchQuery ? `Filtered by Search: "${searchQuery}"` : 'All Sanctioned Budget Heads (Grouped by Head of Account)';
@@ -1349,6 +1384,7 @@ export function generateHeadExpenditureStatementData(
     isGroupedAllHeads,
     groups,
     allRows,
+    matchWarnings,
   };
 }
 
@@ -1873,6 +1909,7 @@ export function generateOfficialStatementPrintHtml(params: {
           </div>
         </div>
 
+        <div style="font-size:7.5px;color:#475569;margin:2px 0 5px">${reportFaceLine({period:params.periodLabel,filters:params.accountOrHeadInfo,rows:params.totalTransactionsCount,basis:params.subtitle,source:sourceLabel.replace(/^Source: /,'')})}</div>
         <!-- 4 Metric KPI Cards -->
         <div class="kpi-cards-grid">
           ${kpiCardsHtml}
@@ -2309,6 +2346,7 @@ export function generateMultiHeadStatementPrintHtml(params: {
           </div>
         </div>
 
+        <div style="font-size:7.5px;color:#475569;margin:2px 0 5px">${reportFaceLine({period:periodLabel,filters:multiHeadData.selectedHeadCodes.join(', '),rows:multiHeadData.grandTotal.totalTransactionsCount,basis:'Head expenditure — opening + reappropriation + receipts − payments',source:sourceLabel.replace(/^Source: /,'')})}</div>
         <!-- GRAND TOTAL CARD (4 KPI BOXES) -->
         <div class="grand-kpi-grid">
           ${grandKpiHtml}

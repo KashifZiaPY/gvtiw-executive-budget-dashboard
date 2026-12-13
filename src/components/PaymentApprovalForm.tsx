@@ -22,7 +22,7 @@ interface PaymentApprovalFormProps {
 }
 
 // Convert numbers into words for official cheque / sanction
-function numberToWords(amount: number): string {
+export function numberToWords(amount: number): string {
   if (!amount || isNaN(amount) || amount === 0) return 'Zero Rupees Only';
   const units = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
   const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
@@ -43,7 +43,9 @@ function numberToWords(amount: number): string {
     return groupStr;
   }
 
-  let num = Math.floor(Math.abs(amount));
+  const totalPaisa = Math.round(Math.abs(amount) * 100);
+  const paisa = totalPaisa % 100;
+  let num = Math.floor(totalPaisa / 100);
   let words = '';
 
   if (num >= 10000000) {
@@ -62,7 +64,8 @@ function numberToWords(amount: number): string {
     words += convertGroup(num);
   }
 
-  return 'Rupees ' + words.trim() + ' Only';
+  const rupeeWords = words.trim() || 'Zero';
+  return `${amount < 0 ? 'Minus ' : ''}Rupees ${rupeeWords}${paisa ? ` and Paisa ${convertGroup(paisa).trim()}` : ''} Only`;
 }
 
 /**
@@ -236,7 +239,9 @@ export const PaymentApprovalForm: React.FC<PaymentApprovalFormProps> = ({
   // Replicates the EXACT available balance logic used during main voucher entry across ALL bank accounts
   // (NS, AAA, Pupil Fund, Short Course, Fee Collection, etc.) by computing available balance
   // prior to this specific voucher's expenditure.
+  const usingStoredPreEntry = Number(voucher.preEntryBalance) > 0;
   const budgetAvailableAmount = useMemo(() => {
+    if (usingStoredPreEntry) return Number(voucher.preEntryBalance);
     try {
       const liveVouchersStr = localStorage.getItem('gvtiw_live_vouchers_v3');
       const allVouchers: MasterVoucher[] = liveVouchersStr ? JSON.parse(liveVouchersStr) : INITIAL_MASTER_VOUCHERS;
@@ -257,9 +262,12 @@ export const PaymentApprovalForm: React.FC<PaymentApprovalFormProps> = ({
     } catch {
       return voucher.preEntryBalance || 0;
     }
-  }, [voucher]);
+  }, [voucher, usingStoredPreEntry]);
 
-  const balanceBudgetAfterPayment = Math.max(0, budgetAvailableAmount - voucher.billAmountGross);
+  const balanceBudgetAfterPayment = budgetAvailableAmount - voucher.billAmountGross; // honest, may be negative
+  const fmtBracket = (n: number) => n < 0
+    ? `(${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2 })})`
+    : Number(n).toLocaleString('en-US', { minimumFractionDigits: 2 });
 
   // Dynamic Bank & Account Resolution
   const resolvedBankInfo = useMemo(() => {
@@ -464,7 +472,7 @@ export const PaymentApprovalForm: React.FC<PaymentApprovalFormProps> = ({
             BUDGET AVAILABLE AMOUNT :
           </span>
           <span className="col-span-7 font-mono font-bold text-slate-900 py-0.5 px-2.5">
-            Rs. {Number(budgetAvailableAmount).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+            Rs. {fmtBracket(budgetAvailableAmount)}{usingStoredPreEntry ? '' : <span className="font-sans text-[9px] font-black text-amber-800"> (recomputed fallback — no stored balance)</span>}
           </span>
         </div>
         <div className="grid grid-cols-12">
@@ -480,7 +488,7 @@ export const PaymentApprovalForm: React.FC<PaymentApprovalFormProps> = ({
             BALANCE BUDGET :
           </span>
           <span className="col-span-7 font-mono font-black text-slate-950 py-0.5 px-2.5">
-            Rs. {Number(balanceBudgetAfterPayment).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+            Rs. {fmtBracket(balanceBudgetAfterPayment)}
           </span>
         </div>
       </div>

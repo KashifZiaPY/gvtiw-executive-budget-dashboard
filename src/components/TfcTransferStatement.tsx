@@ -5,7 +5,7 @@ import {
   computeChallanFeeBreakdown,
   COURSE_TITLE_MAP,
 } from '../data/tfcChallanData';
-import { formatPKR } from '../lib/formatters';
+import { formatPKR, reportFaceLine } from '../lib/formatters';
 import { Printer, Landmark, ArrowRightLeft, ShieldCheck, Info } from 'lucide-react';
 
 /**
@@ -104,6 +104,106 @@ interface TradeRow {
   tuv: number;
 }
 
+
+/** Authoritative Transfer rules, shared by Transfer Statement and Overview. */
+export function computeTfcTransfer(challans: TfcChallanRecord[]) {
+  const byCourse = new Map<
+    string,
+    TradeRow & { studentBoard: Map<string, { board: number; firstTs: number }> }
+  >();
+
+  challans.forEach((c) => {
+    const code = c.courseAbbreviation || '—';
+    let row = byCourse.get(code);
+    if (!row) {
+      row = {
+        code,
+        name: COURSE_TITLE_MAP[code] || c.courseName || code,
+        students: 0,
+        challans: 0,
+        gross: 0,
+        tevtaAuto: 0,
+        pupil75: 0,
+        security: 0,
+        boardCollected: 0,
+        boardPayable: 0,
+        excessBoard: 0,
+        excessStudents: 0,
+        scGross: 0,
+        tuv: 0,
+        studentBoard: new Map(),
+      };
+      byCourse.set(code, row);
+    }
+    const bd = computeChallanFeeBreakdown(c);
+    row.challans += 1;
+    row.gross += c.totalAmount || 0;
+    row.tevtaAuto += bd.admissionTuitionRegFee + bd.pupilFee25Percent;
+    row.pupil75 += bd.pupilFee75Percent;
+    row.security += bd.collegeSecurity;
+    row.boardCollected += bd.boardCharges;
+    row.scGross += bd.shortCourseSelfFinance;
+    row.tuv += bd.bankProfit;
+
+    const key = studentKey(c);
+    const ts = parseTs(c.challanPaymentDate);
+    const existing = row.studentBoard.get(key);
+    if (existing) {
+      existing.board += bd.boardCharges;
+      if (ts > 0 && (existing.firstTs === 0 || ts < existing.firstTs)) existing.firstTs = ts;
+    } else {
+      row.studentBoard.set(key, { board: bd.boardCharges, firstTs: ts });
+    }
+  });
+
+  const tradeRows: TradeRow[] = Array.from(byCourse.values())
+    .map((row) => {
+      // Board dues payable for up to 25 trainees per trade (earliest depositors first;
+      // dues are uniform per trainee in a trade, so the payable total is the same
+      // whichever 25 are counted). Everything collected above that goes to Pupil Funds.
+      const students = Array.from(row.studentBoard.values()).sort(
+        (a, b) => a.firstTs - b.firstTs
+      );
+      const payableStudents = students.slice(0, BOARD_CAP_PER_TRADE);
+      const boardPayable = payableStudents.reduce((s, x) => s + x.board, 0);
+      return {
+        code: row.code,
+        name: row.name,
+        students: row.studentBoard.size,
+        challans: row.challans,
+        gross: row.gross,
+        tevtaAuto: row.tevtaAuto,
+        pupil75: row.pupil75,
+        security: row.security,
+        boardCollected: row.boardCollected,
+        boardPayable,
+        excessBoard: row.boardCollected - boardPayable,
+        excessStudents: Math.max(0, row.studentBoard.size - BOARD_CAP_PER_TRADE),
+        scGross: row.scGross,
+        tuv: row.tuv,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const totals: TradeRow = {
+    code: 'TOTAL',
+    name: 'GRAND TOTAL',
+    students: tradeRows.reduce((s, r) => s + r.students, 0),
+    challans: tradeRows.reduce((s, r) => s + r.challans, 0),
+    gross: tradeRows.reduce((s, r) => s + r.gross, 0),
+    tevtaAuto: tradeRows.reduce((s, r) => s + r.tevtaAuto, 0),
+    pupil75: tradeRows.reduce((s, r) => s + r.pupil75, 0),
+    security: tradeRows.reduce((s, r) => s + r.security, 0),
+    boardCollected: tradeRows.reduce((s, r) => s + r.boardCollected, 0),
+    boardPayable: tradeRows.reduce((s, r) => s + r.boardPayable, 0),
+    excessBoard: tradeRows.reduce((s, r) => s + r.excessBoard, 0),
+    excessStudents: tradeRows.reduce((s, r) => s + r.excessStudents, 0),
+    scGross: tradeRows.reduce((s, r) => s + r.scGross, 0),
+    tuv: tradeRows.reduce((s, r) => s + r.tuv, 0),
+  };
+
+  return { rows: tradeRows, totals };}
+
 export const TfcTransferStatement: React.FC<TfcTransferStatementProps> = ({
   challans,
   fullPeriodChallans,
@@ -113,104 +213,7 @@ export const TfcTransferStatement: React.FC<TfcTransferStatementProps> = ({
 }) => {
   const [showPrintPortal, setShowPrintPortal] = useState(false);
 
-  const { rows, totals } = useMemo(() => {
-    const byCourse = new Map<
-      string,
-      TradeRow & { studentBoard: Map<string, { board: number; firstTs: number }> }
-    >();
-
-    challans.forEach((c) => {
-      const code = c.courseAbbreviation || '—';
-      let row = byCourse.get(code);
-      if (!row) {
-        row = {
-          code,
-          name: COURSE_TITLE_MAP[code] || c.courseName || code,
-          students: 0,
-          challans: 0,
-          gross: 0,
-          tevtaAuto: 0,
-          pupil75: 0,
-          security: 0,
-          boardCollected: 0,
-          boardPayable: 0,
-          excessBoard: 0,
-          excessStudents: 0,
-          scGross: 0,
-          tuv: 0,
-          studentBoard: new Map(),
-        };
-        byCourse.set(code, row);
-      }
-      const bd = computeChallanFeeBreakdown(c);
-      row.challans += 1;
-      row.gross += c.totalAmount || 0;
-      row.tevtaAuto += bd.admissionTuitionRegFee + bd.pupilFee25Percent;
-      row.pupil75 += bd.pupilFee75Percent;
-      row.security += bd.collegeSecurity;
-      row.boardCollected += bd.boardCharges;
-      row.scGross += bd.shortCourseSelfFinance;
-      row.tuv += bd.bankProfit;
-
-      const key = studentKey(c);
-      const ts = parseTs(c.challanPaymentDate);
-      const existing = row.studentBoard.get(key);
-      if (existing) {
-        existing.board += bd.boardCharges;
-        if (ts > 0 && (existing.firstTs === 0 || ts < existing.firstTs)) existing.firstTs = ts;
-      } else {
-        row.studentBoard.set(key, { board: bd.boardCharges, firstTs: ts });
-      }
-    });
-
-    const tradeRows: TradeRow[] = Array.from(byCourse.values())
-      .map((row) => {
-        // Board dues payable for up to 25 trainees per trade (earliest depositors first;
-        // dues are uniform per trainee in a trade, so the payable total is the same
-        // whichever 25 are counted). Everything collected above that goes to Pupil Funds.
-        const students = Array.from(row.studentBoard.values()).sort(
-          (a, b) => a.firstTs - b.firstTs
-        );
-        const payableStudents = students.slice(0, BOARD_CAP_PER_TRADE);
-        const boardPayable = payableStudents.reduce((s, x) => s + x.board, 0);
-        return {
-          code: row.code,
-          name: row.name,
-          students: row.studentBoard.size,
-          challans: row.challans,
-          gross: row.gross,
-          tevtaAuto: row.tevtaAuto,
-          pupil75: row.pupil75,
-          security: row.security,
-          boardCollected: row.boardCollected,
-          boardPayable,
-          excessBoard: row.boardCollected - boardPayable,
-          excessStudents: Math.max(0, row.studentBoard.size - BOARD_CAP_PER_TRADE),
-          scGross: row.scGross,
-          tuv: row.tuv,
-        };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name));
-
-    const totals: TradeRow = {
-      code: 'TOTAL',
-      name: 'GRAND TOTAL',
-      students: tradeRows.reduce((s, r) => s + r.students, 0),
-      challans: tradeRows.reduce((s, r) => s + r.challans, 0),
-      gross: tradeRows.reduce((s, r) => s + r.gross, 0),
-      tevtaAuto: tradeRows.reduce((s, r) => s + r.tevtaAuto, 0),
-      pupil75: tradeRows.reduce((s, r) => s + r.pupil75, 0),
-      security: tradeRows.reduce((s, r) => s + r.security, 0),
-      boardCollected: tradeRows.reduce((s, r) => s + r.boardCollected, 0),
-      boardPayable: tradeRows.reduce((s, r) => s + r.boardPayable, 0),
-      excessBoard: tradeRows.reduce((s, r) => s + r.excessBoard, 0),
-      excessStudents: tradeRows.reduce((s, r) => s + r.excessStudents, 0),
-      scGross: tradeRows.reduce((s, r) => s + r.scGross, 0),
-      tuv: tradeRows.reduce((s, r) => s + r.tuv, 0),
-    };
-
-    return { rows: tradeRows, totals };
-  }, [challans]);
+  const { rows, totals } = useMemo(() => computeTfcTransfer(challans), [challans]);
 
   // Scope of this statement: transfers are executed trade-by-trade, so the hub's
   // course selection applies. Anything short of every trade in the period is a
@@ -688,6 +691,8 @@ export const TfcTransferStatement: React.FC<TfcTransferStatementProps> = ({
               )}
             </div>
 
+            {!reconciles && <p className="border-2 border-rose-700 bg-rose-50 text-rose-950 font-black text-xs p-2 mb-2">⚠ DOES NOT RECONCILE — Auto TEVTA + cap-adjusted manual transfers do not equal gross. Do not present until checked.</p>}
+            <p className="text-[9px] text-slate-600 mb-2">{reportFaceLine({period:periodLabel,filters:scope.isPartial?'Selected trades only':'All trades',rows:totals.challans,basis:'Institute amount = cap-adjusted manual transfer total (board max 25/trade, excess board to Pupil Funds, TUV 100% manual to TEVTA)',source:'BOP TFC Transfer Statement'})}</p>
             <h2 className="text-xs font-black uppercase tracking-wider text-teal-900 mt-2 mb-1">
               Section A — Trade-Wise Fee Distribution
             </h2>

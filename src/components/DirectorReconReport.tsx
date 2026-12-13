@@ -38,6 +38,8 @@ import {
 } from '../lib/apiEngine';
 import {
   resolveBankKeyFromAccount,
+  resolveKnownBankKey,
+  unknownBankWarning,
   parseDateToTimestamp,
   formatCurrency2Decimals,
   formatCashBookBillInfo,
@@ -56,7 +58,7 @@ import { AccountHead, OFFICIAL_SIGNATORIES } from '../types';
 import { PaymentApprovalForm } from './PaymentApprovalForm';
 import { PinLockScreen } from './PinLockScreen';
 import { AiReconciliationDifferenceModal } from './AiReconciliationDifferenceModal';
-import { formatPakistaniDate } from '../lib/formatters';
+import { formatPakistaniDate, reportFaceLine } from '../lib/formatters';
 
 export interface DirectorReconReportProps {
   initialAccountKey?: BankAccountKey;
@@ -318,7 +320,11 @@ export interface ManualUnpresentedCheque {
   accountHead?: string;
   amount: number;
   description: string;
+  /** Missing on old saved rows = unpresented cheque (+). */
+  itemType?: 'UNPRESENTED' | 'UNCREDITED';
 }
+
+export const signedManualAmount = (c: ManualUnpresentedCheque) => (c.itemType === 'UNCREDITED' ? -1 : 1) * Math.abs(Number(c.amount) || 0);
 
 // =========================================================================
 // Formatting & Number Utilities for Live Grouped-Digit Inputs & Calculations
@@ -1030,7 +1036,7 @@ export function DirectorReconciliationReport({
 
     // 1. Filter vouchers belonging to selected bank account
     const matchedVouchers = liveVouchers.filter(
-      (v) => resolveBankKeyFromAccount(v.bankAccount) === selectedAccountKey
+      (v) => resolveKnownBankKey(v.bankAccount) === selectedAccountKey
     );
 
     matchedVouchers.forEach((v, idx) => {
@@ -1041,10 +1047,8 @@ export function DirectorReconciliationReport({
       const gst = Number(v.gstAmount) || 0;
       const it = Number(v.incomeTaxAmount) || 0;
       const praOnBill = Number(v.praTaxOnBill) || 0;
-      let praPaid = Number(v.praAmount) || 0;
-      if (praPaid === 0 && praOnBill > 0) {
-        praPaid = praOnBill + 100;
-      }
+      const praPaid = Number(v.praAmount) || 0; // exact sheet figure, never invented
+      const praMissing = praPaid === 0 && praOnBill > 0;
       const net = Number(v.chequeAmountNet) || 0;
 
       // In Bank Reconciliation (BRS), the bank outflow is the total of cheques drawn from the bank (Net + IT + PRA)
@@ -1074,7 +1078,7 @@ export function DirectorReconciliationReport({
         praAmount: praPaid,
         security: 0,
         netAmountPaid: net,
-        remarks: v.description || '—',
+        remarks: `${v.description || '—'}${praMissing ? ' ⚠ PRA on bill, paid missing' : ''}`,
         paidTo: v.payeeName || '—',
         voucherNo: v.voucherNo || (v.srNo ? `V# ${v.srNo}` : ''),
         billNo: v.billNo || '',
@@ -1354,7 +1358,7 @@ export function DirectorReconciliationReport({
 
   // Manual Bank Statement Balance (persisted in localStorage per account + period)
   const bankStmtStorageKey = `gvtiw_tevta_bank_stmt_${selectedAccountKey}_${selectedFY}_${fromDate}_${toDate}`;
-  const [bankStatementBalance, setBankStatementBalance] = useState<number>(() => {
+  const [bankStatementBalance, setBankStatementBalance] = useState<number | null>(() => {
     try {
       const saved = localStorage.getItem(bankStmtStorageKey);
       if (saved !== null && saved !== '') {
@@ -1362,12 +1366,11 @@ export function DirectorReconciliationReport({
         if (!isNaN(val)) return val;
       }
     } catch {}
-    if (selectedAccountKey === 'NS' && selectedFY === '2026-27') return 1743235.0;
-    return liveCashBookStates[selectedAccountKey]?.closingBalance ?? calculatedCashBookBalance;
+    return null; // blank until entered from the bank statement
   });
 
   const [editingBankBalanceStr, setEditingBankBalanceStr] = useState<string>(() =>
-    formatNumberLive(bankStatementBalance)
+    bankStatementBalance === null ? '' : formatNumberLive(bankStatementBalance)
   );
 
   useEffect(() => {
@@ -1382,14 +1385,9 @@ export function DirectorReconciliationReport({
         }
       }
     } catch {}
-    let def = calculatedCashBookBalance;
-    if (selectedAccountKey === 'NS' && selectedFY === '2026-27') def = 1743235.0;
-    else if (liveCashBookStates[selectedAccountKey]?.closingBalance !== undefined) {
-      def = liveCashBookStates[selectedAccountKey].closingBalance;
-    }
-    setBankStatementBalance(def);
-    setEditingBankBalanceStr(formatNumberLive(def));
-  }, [bankStmtStorageKey, selectedAccountKey, selectedFY, calculatedCashBookBalance, liveCashBookStates]);
+    setBankStatementBalance(null);
+    setEditingBankBalanceStr('');
+  }, [bankStmtStorageKey]);
 
   // Dedicated own-fund heads list (mirroring Voucher Entry rules)
   const DEDICATED_OWN_FUND_HEADS = useMemo(
@@ -1421,6 +1419,7 @@ export function DirectorReconciliationReport({
 
   const commitBankBalance = (valOrNum?: number | string) => {
     if (!isEffectiveUnlocked) return;
+    if (String(valOrNum !== undefined ? valOrNum : editingBankBalanceStr).trim() === '') { setBankStatementBalance(null); setEditingBankBalanceStr(''); try { localStorage.removeItem(bankStmtStorageKey); } catch {} return; }
     const num = parseNumericAmount(valOrNum !== undefined ? valOrNum : editingBankBalanceStr);
     setBankStatementBalance(num);
     setEditingBankBalanceStr(formatNumberLive(num));
@@ -1435,7 +1434,7 @@ export function DirectorReconciliationReport({
 
   // Difference: Bank Statement Balance − Cash Book Balance
   const differenceAmount = useMemo(() => {
-    return Math.round((bankStatementBalance - calculatedCashBookBalance) * 100) / 100;
+    return bankStatementBalance === null ? null : Math.round((bankStatementBalance - calculatedCashBookBalance) * 100) / 100;
   }, [bankStatementBalance, calculatedCashBookBalance]);
 
   // ---------------------------------------------------------------------------
@@ -1469,7 +1468,7 @@ export function DirectorReconciliationReport({
   }, [manualCheques, unpresentedStorageKey]);
 
   const totalManualChequesAmount = useMemo(() => {
-    return manualCheques.reduce((sum, c) => sum + parseNumericAmount(c.amount), 0);
+    return manualCheques.reduce((sum, c) => sum + signedManualAmount(c), 0); // signed: unpresented +, uncredited −
   }, [manualCheques]);
 
   // AI Difference Analyzer Modal State
@@ -1552,7 +1551,7 @@ export function DirectorReconciliationReport({
 
     // 1. Search in live vouchers (scoped to active bank account first, then fallback to all)
     const vouchersForAccount = liveVouchers.filter(
-      (v) => resolveBankKeyFromAccount(v.bankAccount) === selectedAccountKey
+      (v) => resolveKnownBankKey(v.bankAccount) === selectedAccountKey
     );
     const searchVouchers = vouchersForAccount.length > 0 ? vouchersForAccount : liveVouchers;
 
@@ -1802,8 +1801,8 @@ export function DirectorReconciliationReport({
             date: c.date,
             paidTo: c.paidTo,
             accountHead: c.accountHead,
-            amount: parseNumericAmount(c.amount),
-            description: c.description,
+            amount: signedManualAmount(c),
+            description: `${c.itemType === 'UNCREDITED' ? 'Uncredited deposit' : 'Unpresented cheque'}${c.description ? ' — ' + c.description : ''}`,
           })),
           filename: `Accounting_Data_Entry_Reconciliation_${selectedAccountKey}_${asOnDate}.xlsx`,
         });
@@ -1896,14 +1895,14 @@ export function DirectorReconciliationReport({
 
     lines.push('');
     lines.push(`"Balance as per Cash Book at the End of Month/Period:","${calculatedCashBookBalance.toFixed(2)}"`);
-    lines.push(`"Balance As per Bank Statement at the End of Month/Period:","${bankStatementBalance.toFixed(2)}"`);
-    lines.push(`"Difference if Any (Unpresented Cheques / Uncredited Cheques):","${differenceAmount.toFixed(2)}"`);
+    lines.push(`"Balance As per Bank Statement at the End of Month/Period:","${bankStatementBalance === null ? 'Not entered' : bankStatementBalance.toFixed(2)}"`);
+    lines.push(`"Difference if Any (Unpresented Cheques / Uncredited Cheques):","${differenceAmount === null ? 'Not calculated — bank balance not entered' : differenceAmount.toFixed(2)}"`);
     lines.push('');
     lines.push('"DETAILS OF UNPRESENTED CHEQUE / UNCREDITED CHEQUES"');
     lines.push('"Cheque No","Date","Paid To / By","Account Head","Amount (Rs.)","Description"');
     manualCheques.forEach((c) => {
       lines.push(
-        `"${c.chequeNo}","${c.date}","${(c.paidTo || '').replace(/"/g, '""')}","${(c.accountHead || '').replace(/"/g, '""')}","${parseNumericAmount(c.amount).toFixed(2)}","${c.description.replace(/"/g, '""')}"`
+        `"${c.chequeNo}","${c.date}","${(c.paidTo || '').replace(/"/g, '""')}","${(c.accountHead || '').replace(/"/g, '""')}","${signedManualAmount(c).toFixed(2)}","${((c.itemType === 'UNCREDITED' ? 'Uncredited deposit — ' : 'Unpresented cheque — ') + c.description).replace(/"/g, '""')}"`
       );
     });
     lines.push(`"Total","","","","${totalManualChequesAmount.toFixed(2)}",""`);
@@ -2153,6 +2152,7 @@ export function DirectorReconciliationReport({
             </td>
           </tr>
         </table>
+        ${activeTab === 'RECON' ? '' : `<div style="font-size:8pt;color:#475569;margin:2px 0 6px">${reportFaceLine({period:`${fromDate} to ${toDate}`,filters:activeAccountConfig.short,rows:activeTab==='RECEIPTS'?filteredReceipts.length:filteredPayments.length,basis:activeTab==='RECEIPTS'?'CashBook receipts':'Voucher payments; PRA paid exactly as sheet',source:sourceLabel.replace(/^Source: /,'')})}</div>`}
         ${bodyContent.mainSnippet}
         <div class="official-credit-footer">
           e-CashBook &amp; Voucher System developed by MKZ for institute 33028
@@ -2324,8 +2324,8 @@ export function DirectorReconciliationReport({
           <td class="center" style="white-space: nowrap; font-family: 'Courier New', Courier, monospace; font-size: 8pt;">${formatDateDDMMMYYYY(c.date)}</td>
           <td>${c.paidTo || '—'}</td>
           <td>${c.accountHead || '—'}</td>
-          <td class="num">${formatAmount(parseNumericAmount(c.amount), 2)}</td>
-          <td>${c.description}</td>
+          <td class="num">${formatAmount(signedManualAmount(c), 2)}</td>
+          <td>${c.itemType === 'UNCREDITED' ? 'Uncredited deposit' : 'Unpresented cheque'}${c.description ? ' — ' + c.description : ''}</td>
         </tr>
       `;
     });
@@ -2339,7 +2339,7 @@ export function DirectorReconciliationReport({
           HEAD OF ACCOUNT: ${activeAccountName} &bull; BANK NAME & ACCOUNT: ${activeAccountConfig.bankName} (${activeAccountConfig.defaultAccountNo}) &bull; Period: ${formatDateDDMMYY(fromDate)} to ${formatDateDDMMYY(toDate)} &bull; As on: ${asOnDate}
         </div>
         <div class="sub-info" style="margin-top: 3px; font-weight: bold;">
-          ${periodOpeningLabel}: Rs. ${formatAmount(openingBalance, 2)}
+          ${periodOpeningLabel}: Rs. ${formatAmount(openingBalance, 2)}<br/>${reportFaceLine({period:`${fromDate} to ${toDate}`,filters:activeAccountConfig.short,rows:periodReconRows.length,basis:'Bank − CashBook; unpresented +, uncredited −; manual items saved in this browser only',source:'Accounting Data Entry / Reconciliation'})}
         </div>
       `,
       mainSnippet: `
@@ -2400,30 +2400,30 @@ export function DirectorReconciliationReport({
               <tr>
                 <td style="padding: 3px 0;">Balance As per Bank Statement at the End of Month/Period:</td>
                 <td style="padding: 3px 0; text-align: right; font-weight: bold; font-family: 'Courier New', Courier, monospace;">
-                  Rs. ${formatAmount(bankStatementBalance, 2)}
+                  ${bankStatementBalance === null ? 'Not entered' : 'Rs. ' + formatAmount(bankStatementBalance, 2)}
                 </td>
               </tr>
               <tr style="border-top: 1px solid #000; font-weight: bold;">
                 <td style="padding: 3px 0;">Difference if Any (Unpresented Cheques / Uncredited Cheques):</td>
                 <td style="padding: 3px 0; text-align: right; font-family: 'Courier New', Courier, monospace;">
-                  Rs. ${formatAmount(differenceAmount, 2)}
+                  ${differenceAmount === null ? 'Not calculated' : 'Rs. ' + formatAmount(differenceAmount, 2)}
                 </td>
               </tr>
               <tr>
                 <td style="padding: 3px 0; font-size: 8pt; color: #475569;">
                   ${
-                    Math.abs(Math.abs(differenceAmount) - totalManualChequesAmount) < 0.05
+                    (differenceAmount === null ? 999999 : Math.abs(differenceAmount - totalManualChequesAmount)) < 0.05
                       ? '✓ Difference fully explained by unpresented cheques table'
-                      : `<strong>Variance to explain:</strong> Rs. ${formatAmount(Math.abs(differenceAmount) - totalManualChequesAmount, 2)}`
+                      : differenceAmount === null ? '<strong>Bank balance not entered — no difference calculated.</strong>' : `<strong>Variance to explain:</strong> Rs. ${formatAmount(differenceAmount - totalManualChequesAmount, 2)}`
                   }
                 </td>
                 <td style="padding: 3px 0; text-align: right; font-family: 'Courier New', Courier, monospace; font-size: 8pt; font-weight: bold; color: ${
-                  Math.abs(Math.abs(differenceAmount) - totalManualChequesAmount) < 0.05 ? '#047857' : '#b45309'
+                  (differenceAmount === null ? 999999 : Math.abs(differenceAmount - totalManualChequesAmount)) < 0.05 ? '#047857' : '#b45309'
                 };">
                   ${
-                    Math.abs(Math.abs(differenceAmount) - totalManualChequesAmount) < 0.05
+                    (differenceAmount === null ? 999999 : Math.abs(differenceAmount - totalManualChequesAmount)) < 0.05
                       ? 'Reconciled'
-                      : `Rs. ${formatAmount(Math.abs(differenceAmount) - totalManualChequesAmount, 2)}`
+                      : differenceAmount === null ? 'Not calculated' : `Rs. ${formatAmount(differenceAmount - totalManualChequesAmount, 2)}`
                   }
                 </td>
               </tr>
@@ -3020,6 +3020,8 @@ export function DirectorReconciliationReport({
               <h4 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700 pb-2">
                 Period Reconciliation Equations
               </h4>
+              <div className="text-[11px] font-bold text-amber-700 dark:text-amber-400">Bank balance and manual items are saved in this browser only.</div>
+              {unknownBankWarning(liveVouchers) && <div className="border-2 border-amber-600 bg-amber-50 text-amber-950 rounded-xl p-2 text-[11px] font-bold">⚠ {unknownBankWarning(liveVouchers)}</div>}
 
               <div className="flex items-center justify-between text-xs py-1 border-b border-slate-200 dark:border-slate-800">
                 <span className="text-slate-600 dark:text-slate-400">Balance as per Cash Book at the End of Month/Period:</span>
@@ -3037,11 +3039,10 @@ export function DirectorReconciliationReport({
                       value={editingBankBalanceStr}
                       onChange={(numVal, strVal) => {
                         setEditingBankBalanceStr(strVal);
-                        setBankStatementBalance(numVal);
+                        setBankStatementBalance(strVal.trim() === '' ? null : numVal);
                       }}
-                      onCommit={(numVal) => {
-                        commitBankBalance(numVal);
-                      }}
+                      onCommit={() => commitBankBalance(editingBankBalanceStr)}
+                      placeholder="Not entered"
                       className="w-36 px-2.5 py-1 text-right font-mono font-bold text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-amber-700 dark:text-amber-300 focus:outline-hidden focus:border-cyan-600"
                       title="Manual entry from physical bank statement with thousands grouping (Press Enter to save)"
                     />
@@ -3054,7 +3055,7 @@ export function DirectorReconciliationReport({
                     >
                       <Lock className="w-3 h-3 text-amber-600 dark:text-amber-400" />
                       <span className="font-mono font-bold text-xs text-amber-700 dark:text-amber-300">
-                        {formatNumberLive(editingBankBalanceStr) || formatAmount(bankStatementBalance, 2)}
+                        {formatNumberLive(editingBankBalanceStr) || (bankStatementBalance === null ? 'Not entered' : formatAmount(bankStatementBalance, 2))}
                       </span>
                     </button>
                   )}
@@ -3065,24 +3066,24 @@ export function DirectorReconciliationReport({
                 <span className="text-slate-800 dark:text-slate-300">Difference if Any (Unpresented / Uncredited Cheques):</span>
                 <span
                   className={`font-mono font-black text-sm ${
-                    Math.abs(differenceAmount) < 0.01
+                    differenceAmount !== null && Math.abs(differenceAmount) < 0.01
                       ? 'text-emerald-700 dark:text-emerald-400'
                       : 'text-amber-700 dark:text-amber-400'
                   }`}
                 >
-                  Rs. {formatAmount(differenceAmount, 2)}
+                  {differenceAmount === null ? 'Enter bank statement balance' : `Rs. ${formatAmount(differenceAmount, 2)}`}
                 </span>
               </div>
 
               <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono pt-1">
-                {Math.abs(Math.abs(differenceAmount) - totalManualChequesAmount) < 0.05 ? (
+                {(differenceAmount === null ? 999999 : Math.abs(differenceAmount - totalManualChequesAmount)) < 0.05 ? (
                   <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-bold">
                     <Check className="w-4 h-4" />
                     <span>✓ Difference fully explained by unpresented cheques table</span>
                   </div>
                 ) : (
                   <div className="text-amber-700 dark:text-amber-400 font-bold">
-                    Variance to explain: Rs. {formatAmount(Math.abs(differenceAmount) - totalManualChequesAmount, 2)}
+                    {differenceAmount === null ? 'Bank balance not entered — no difference calculated.' : `Variance to explain: Rs. ${formatAmount(differenceAmount - totalManualChequesAmount, 2)}`}
                   </div>
                 )}
               </div>
@@ -3144,7 +3145,7 @@ export function DirectorReconciliationReport({
                 <table className="w-full text-xs border-collapse">
                   <thead>
                     <tr className="bg-[#0b3d2e] text-white border-b border-slate-600 font-bold text-[10px] uppercase">
-                      <th className="p-1.5 text-center w-20">Cheque No</th>
+                      <th className="p-1.5 text-center" style={{minWidth:128}}>Cheque No / Type</th>
                       <th className="p-1.5 text-center w-32 min-w-[120px]">Date</th>
                       <th className="p-1.5 text-left min-w-[140px]">Paid To / By</th>
                       <th className="p-1.5 text-left min-w-[150px]">Account Head</th>
@@ -3183,6 +3184,10 @@ export function DirectorReconciliationReport({
                                   : 'bg-slate-50 dark:bg-slate-800 border-slate-300 dark:border-slate-700'
                               }`}
                             />
+                            <select aria-label="Manual item type" value={c.itemType || 'UNPRESENTED'} onChange={(e) => handleUpdateManualCheque(c.id, 'itemType', e.target.value)} className="mt-1 w-full px-1 py-1 text-[11px] font-bold rounded border bg-transparent">
+                            <option value="UNPRESENTED">Unpresented (+)</option>
+                            <option value="UNCREDITED">Uncredited (−)</option>
+                          </select>
                           </td>
                           <td className="p-1">
                             <input
@@ -3284,7 +3289,7 @@ export function DirectorReconciliationReport({
                   <tfoot className="table-row-group print:table-row-group" style={{ display: 'table-row-group' }}>
                     <tr className="bg-[#0b3d2e] text-white font-bold text-[11px]">
                       <td colSpan={4} className="p-1.5 text-right uppercase">
-                        Total Unpresented:
+                        Signed Manual Total:
                       </td>
                       <td className="p-1.5 text-right font-mono text-emerald-300">
                         Rs. {formatAmount(totalManualChequesAmount, 2)}
@@ -3542,10 +3547,10 @@ export function DirectorReconciliationReport({
         onClose={() => setIsAiDiffModalOpen(false)}
         bankName={activeAccountConfig.bankName}
         accountNo={activeAccountConfig.defaultAccountNo}
-        bankStatementBalance={bankStatementBalance}
+        bankStatementBalance={bankStatementBalance ?? 0}
         cashBookBalance={calculatedCashBookBalance}
-        differenceAmount={differenceAmount}
-        unexplainedVariance={Math.abs(Math.abs(differenceAmount) - totalManualChequesAmount)}
+        differenceAmount={differenceAmount ?? 0}
+        unexplainedVariance={differenceAmount === null ? 0 : Math.abs(differenceAmount - totalManualChequesAmount)}
         periodFromIso={fromDate}
         periodToIso={toDate}
         selectedAccountKey={selectedAccountKey}

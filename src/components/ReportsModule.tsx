@@ -13,7 +13,7 @@ import { usePayeeList } from '../lib/payeeList';
 import { AccountHead, OFFICIAL_SIGNATORIES } from '../types';
 import { INITIAL_ACCOUNTS } from '../data/initialData';
 import { PaymentApprovalForm } from './PaymentApprovalForm';
-import { formatPKR, formatPakistaniDate, downloadCSVContent } from '../lib/formatters';
+import { formatPKR, formatPakistaniDate, downloadCSVContent, reportFaceLine } from '../lib/formatters';
 import {
   CashBookStatementView,
   StatementFilteredExport,
@@ -42,6 +42,8 @@ import {
   MultiHeadReportResult,
   CashBookStatementRow,
   resolveBankKeyFromAccount,
+  resolveKnownBankKey,
+  unknownBankWarning,
   parseDateToTimestamp,
   normalizeHeadString,
   extractHeadCode,
@@ -530,11 +532,12 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   // Base Date & Bank Filter for General Vouchers (PAYEE, CHEQUE, AMOUNT)
   const filteredVouchers = useMemo(() => {
     return vouchers.filter((v) => {
+      if (!resolveKnownBankKey(v.bankAccount)) return false; // unknown: excluded + warned, never NS
       // Bank filter — FBR/PRA tabs use the multi-select bank set; other tabs
       // keep the single selectedBank.
       if (isBankMultiTab) {
         if (!isAllBanksMulti) {
-          const vBankKey = resolveBankKeyFromAccount(v.bankAccount);
+          const vBankKey = resolveKnownBankKey(v.bankAccount);
           const bankMatches = selectedBanks.some((sb) => {
             const selBankKey = resolveBankKeyFromAccount(sb);
             return vBankKey === selBankKey || v.bankAccount.toUpperCase().includes(sb.toUpperCase());
@@ -542,7 +545,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           if (!bankMatches) return false;
         }
       } else if (selectedBank !== 'ALL') {
-        const vBankKey = resolveBankKeyFromAccount(v.bankAccount);
+        const vBankKey = resolveKnownBankKey(v.bankAccount);
         const selBankKey = resolveBankKeyFromAccount(selectedBank);
         const bankMatches = vBankKey === selBankKey || v.bankAccount.toUpperCase().includes(selectedBank.toUpperCase());
         if (!bankMatches) return false;
@@ -1059,6 +1062,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
               <span><strong>Generated:</strong> ${formatGeneratedTimestamp()}</span>
               <span><strong>Total Records:</strong> ${filteredVouchers.length}</span>
             </div>
+            <div style="font-size:7.5px;color:#475569;margin-top:2px">${reportFaceLine({period:buildPeriodLabel(fromDate,toDate),filters:bankPrintLabel,rows:filteredVouchers.length,basis:mainReportTitle,source:'Reports & Statements'})}${unknownBankWarning(vouchers) ? '<br/><strong>⚠ '+unknownBankWarning(vouchers)+'</strong>' : ''}</div>
           </div>
           <div class="logo-container">
             <img src="${tevtaLogoSrc}" alt="TEVTA Logo" onerror="this.style.display='none'" />
@@ -2247,6 +2251,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
 
   return (
     <div className="space-y-6">
+      {unknownBankWarning(vouchers) && <div className="border-2 border-amber-600 bg-amber-50 text-amber-950 rounded-xl p-3 text-xs font-black">⚠ {unknownBankWarning(vouchers)}</div>}
       
       {/* ------------------------------------------------------------- */}
       {/* 1.5 CFO OPENING BALANCES VERIFICATION STRIP                     */}

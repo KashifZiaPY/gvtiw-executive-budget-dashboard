@@ -1,6 +1,6 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { formatPKR } from './formatters';
+import { formatPKR, appBuildStamp, reportFaceLine } from './formatters';
 import { ChallanFeeBreakdown } from '../data/tfcChallanData';
 
 interface ReceiptsPdfOptions {
@@ -65,7 +65,7 @@ export function generateReceiptsRegisterPdf(options: ReceiptsPdfOptions): void {
   doc.text(`Filter / Period: ${periodLabel}`, 10, 27);
   doc.text(`Course: ${courseFilter}`, 85, 27);
   doc.text(`Total Paid Challans: ${totalChallans} (${rows.length} ${mode === 'DATE_WISE' ? 'Days' : 'Months'})`, 155, 27);
-  doc.text(`Generated: ${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString()}`, pageWidth - 10, 27, { align: 'right' });
+  doc.text(`Generated: ${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString()} · Build ${appBuildStamp()}`, pageWidth - 10, 27, { align: 'right' });
 
   // Summary KPI block
   doc.setFillColor(245, 247, 250);
@@ -77,7 +77,7 @@ export function generateReceiptsRegisterPdf(options: ReceiptsPdfOptions): void {
   const kpis = [
     { label: 'TOTAL INFLOW', value: `Rs. ${formatPKR(grandTotal.totalAmountReceived, false)}` },
     { label: 'TEVTA DUES (HO)', value: `Rs. ${formatPKR(grandTotal.totalTevtaDues, false)}` },
-    { label: 'INSTITUTE SHARE', value: `Rs. ${formatPKR(grandTotal.instituteShare, false)}` },
+    { label: 'INSTITUTE (BREAKDOWN)', value: `Rs. ${formatPKR(grandTotal.instituteShare, false)}` },
     { label: 'BOARD CHARGES', value: `Rs. ${formatPKR(grandTotal.boardCharges, false)}` },
     { label: 'COLLEGE SECURITY', value: `Rs. ${formatPKR(grandTotal.collegeSecurity, false)}` },
     { label: 'OTHER / TUV', value: `Rs. ${formatPKR(grandTotal.bankProfit, false)}` },
@@ -276,10 +276,10 @@ interface DistributionOverviewPdfOptions {
     grossTotal: number;
     tevtaShare: number;
     netPostingReceipts: number;
-    pupil75Share: number;
+    pupilFundsTransfer: number;
     securityShare: number;
     bteSelfFinanceShare: number;
-    boardChargesShare: number;
+    boardPayable: number;
     tuvCertificationShare: number;
   };
 }
@@ -335,7 +335,7 @@ export function generateDistributionOverviewPdf(options: DistributionOverviewPdf
   doc.text(`Course: ${courseFilter}`, 10, 32.5);
   doc.text(`Total Paid Challans: ${totalChallans}`, pageWidth - 10, 27, { align: 'right' });
   doc.text(
-    `Generated: ${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString()}`,
+    `Generated: ${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString()} · Build ${appBuildStamp()}`,
     pageWidth - 10,
     32.5,
     { align: 'right' }
@@ -343,17 +343,20 @@ export function generateDistributionOverviewPdf(options: DistributionOverviewPdf
 
   // Partial-scope flag (same wording as the on-screen banner) — printed loudly
   // whenever the course selection covers less than every trade in the period.
-  let kpiY = 36;
+  doc.setFontSize(7);
+  const faceLines = doc.splitTextToSize(reportFaceLine({period:periodLabel,filters:courseFilter,rows:totalChallans,basis:'Institute amount = cap-adjusted manual transfer total; board max 25/trade, excess board to Pupil Funds, TUV 100% manual to TEVTA',source:'BOP TFC Distribution Overview'}), pageWidth - 20);
+  doc.text(faceLines, 10, 37);
+  let kpiY = 37 + faceLines.length * 3.2 + 2;
   if (options.partialNote) {
     const noteLines = doc.splitTextToSize(options.partialNote, pageWidth - 26);
     const noteH = noteLines.length * 3.6 + 4;
     doc.setFillColor(254, 243, 199); // light amber
-    doc.roundedRect(10, 35, pageWidth - 20, noteH, 2, 2, 'F');
+    doc.roundedRect(10, kpiY, pageWidth - 20, noteH, 2, 2, 'F');
     doc.setTextColor(146, 64, 14); // dark amber
     doc.setFontSize(7.5);
     doc.setFont('helvetica', 'bold');
-    doc.text(noteLines, 13, 39.5);
-    kpiY = 35 + noteH + 3;
+    doc.text(noteLines, 13, kpiY + 4.5);
+    kpiY = kpiY + noteH + 3;
   }
 
   // Summary KPI block (mirrors the on-screen KPI cards)
@@ -366,11 +369,11 @@ export function generateDistributionOverviewPdf(options: DistributionOverviewPdf
     { label: 'GROSS BOP DEPOSIT', value: `Rs. ${formatPKR(totals.grossTotal, false)}` },
     { label: 'AUTO TEVTA SHARE', value: `Rs. ${formatPKR(totals.tevtaShare, false)}` },
     { label: 'NET CASH BOOK POSTING', value: `Rs. ${formatPKR(totals.netPostingReceipts, false)}` },
-    { label: 'PUPIL FUNDS (MANUAL)', value: `Rs. ${formatPKR(totals.pupil75Share, false)}` },
+    { label: 'PUPIL FUNDS (MANUAL)', value: `Rs. ${formatPKR(totals.pupilFundsTransfer, false)}` },
     { label: 'SECURITIES (MANUAL)', value: `Rs. ${formatPKR(totals.securityShare, false)}` },
     {
       label: 'SHORT COURSE & BOARD',
-      value: `Rs. ${formatPKR(totals.bteSelfFinanceShare + totals.boardChargesShare, false)}`,
+      value: `Rs. ${formatPKR(totals.bteSelfFinanceShare + totals.boardPayable, false)}`,
     },
   ];
 
@@ -394,11 +397,11 @@ export function generateDistributionOverviewPdf(options: DistributionOverviewPdf
       formatPKR(totals.tevtaShare, false),
     ],
     [
-      '2. Pupil Funds Share (75%)',
-      '75% of Pupil Fund Fee Collected',
+      '2. Pupil Funds Transfer',
+      '75% Pupil Fund + board above 25/trade',
       'Issue Cheque from TFC',
       'BOP Pupil Funds A/C (6580027832200022)',
-      formatPKR(totals.pupil75Share, false),
+      formatPKR(totals.pupilFundsTransfer, false),
     ],
     [
       '3. Student Caution Deposits',
@@ -416,16 +419,16 @@ export function generateDistributionOverviewPdf(options: DistributionOverviewPdf
     ],
     [
       '5. Board Registration & Exam Fee',
-      'PBTE / TTB Board charges (including Rs. 1,500/trainee single board fee for BTE)',
+      'Board payable capped at 25 trainees/trade',
       'Retained in TFC for PBTE/TTB',
       'Punjab Board of Technical Education (PBTE) / TTB Board',
-      formatPKR(totals.boardChargesShare, false),
+      formatPKR(totals.boardPayable, false),
     ],
     [
       '6. TUV Rheinland Certification',
       'One-time certification fee from trainees',
-      'Earmarked in TFC',
-      'Pending TEVTA Directive (Likely Centralized Share)',
+      'Manual transfer to TEVTA',
+      'TEVTA share (manual)',
       formatPKR(totals.tuvCertificationShare, false),
     ],
   ];
@@ -647,7 +650,7 @@ export function generateHardCashBookPdf(options: HardCashBookPdfOptions): void {
   doc.setFont('helvetica', 'normal');
   doc.text(`Period: ${periodLabel}`, 10, 27);
   doc.text(`Total Challans: ${totalChallans} across ${dateGroups.length} Dates`, 100, 27);
-  doc.text(`Generated: ${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString()}`, pageWidth - 10, 27, { align: 'right' });
+  doc.text(`Generated: ${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString()} · Build ${appBuildStamp()}`, pageWidth - 10, 27, { align: 'right' });
 
   // Summary KPI block
   doc.setFillColor(254, 243, 199); // Amber-100
@@ -658,7 +661,7 @@ export function generateHardCashBookPdf(options: HardCashBookPdfOptions): void {
   const kpis = [
     { label: 'TOTAL GROSS (COL P)', value: `Rs. ${formatPKR(grandTotal.totalAmount, false)}` },
     { label: 'HEAD OFFICE TOTAL (COL Q)', value: `Rs. ${formatPKR(grandTotal.headOfficeTotal, false)}` },
-    { label: 'INSTITUTE TOTAL (COL R)', value: `Rs. ${formatPKR(grandTotal.instituteTotal, false)}` },
+    { label: 'PORTAL INSTITUTE TOTAL (R)', value: `Rs. ${formatPKR(grandTotal.instituteTotal, false)}` },
     { label: 'TFC CREDITED (=+N+M+L)', value: `Rs. ${formatPKR(grandTotal.tfcCredited, false)}` },
   ];
 
@@ -1019,7 +1022,7 @@ export function generateFeeRegisterPdf(options: FeeRegisterPdfOptions): void {
     : `Total Trainees: ${totalTrainees} (${tradeGroups.length} Trades)`;
   doc.text(countLabel, 175, 26);
   doc.text(
-    `Generated: ${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString()}`,
+    `Generated: ${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString()} · Build ${appBuildStamp()}`,
     pageWidth - 6,
     26,
     { align: 'right' }

@@ -6,6 +6,7 @@
 
 import ExcelJS from 'exceljs';
 import { dataHealthWarning } from './dataHealth';
+import { reportFaceLine } from './formatters';
 
 // Standard styling palettes
 const COLORS = {
@@ -30,6 +31,21 @@ const NUM_FORMAT_INT = '#,##0';
 /**
  * Triggers client-side download of the workbook as an .xlsx file
  */
+/** REPORT INFO sheet for every workbook, central or custom: generated
+ *  time, build stamp and data-health state. Period/filters/rows stay on
+ *  each report's own face, where they are known. */
+export function addReportInfoSheet(workbook: ExcelJS.Workbook): void {
+  if (workbook.getWorksheet('REPORT INFO')) return;
+  const ws = workbook.addWorksheet('REPORT INFO');
+  ws.getColumn(1).width = 130;
+  ws.getCell('A1').value = reportFaceLine();
+  ws.getCell('A1').alignment = { wrapText: true, vertical: 'middle' }; ws.getRow(1).height = 32;
+  const w = dataHealthWarning();
+  ws.getCell('A2').value = w || 'Data health: all recorded sources live at export time.';
+  ws.getCell('A2').alignment = { wrapText: true, vertical: 'middle' }; ws.getRow(2).height = 45;
+  if (w) ws.getCell('A2').font = { bold: true, color: { argb: '991B1B' } };
+}
+
 export async function downloadWorkbook(workbook: ExcelJS.Workbook, filename: string): Promise<void> {
   const cleanFilename = filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`;
   const warning = dataHealthWarning();
@@ -40,6 +56,7 @@ export async function downloadWorkbook(workbook: ExcelJS.Workbook, filename: str
     ws.getCell('A1').font = { bold: true, color: { argb: '991B1B' }, size: 13 };
     ws.getCell('A1').alignment = { wrapText: true, vertical: 'middle' }; ws.getRow(1).height = 60;
   }
+  addReportInfoSheet(workbook);
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -108,7 +125,7 @@ export interface ReconExportParams {
   openingBalance: number;
   periodOpeningLabel: string;
   rows: ReconRowExportItem[];
-  bankStatementBalance: number;
+  bankStatementBalance: number | null;
   manualCheques: UnpresentedChequeExportItem[];
   filename: string;
 }
@@ -324,7 +341,7 @@ export async function exportReconciliationExcel(p: ReconExportParams): Promise<v
   bankBalLabel.font = { name: 'Arial', size: 10, bold: true, color: { argb: COLORS.TEXT_DARK } };
 
   const bankBalCell = ws.getCell(`G${bankBalRow}`);
-  bankBalCell.value = p.bankStatementBalance;
+  bankBalCell.value = p.bankStatementBalance === null ? 'Not entered' : p.bankStatementBalance;
   bankBalCell.numFmt = NUM_FORMAT_CURRENCY;
   bankBalCell.font = { name: 'Arial', size: 11, bold: true, color: { argb: COLORS.TEXT_DARK } };
 
@@ -336,7 +353,7 @@ export async function exportReconciliationExcel(p: ReconExportParams): Promise<v
 
   const diffCell = ws.getCell(`G${diffRow}`);
   // Live formula: Bank Statement Balance - Cash Book Balance (screen definition)
-  diffCell.value = { formula: `G${bankBalRow}-G${reconBoxStart}` };
+  diffCell.value = p.bankStatementBalance === null ? 'Not calculated' : { formula: `G${bankBalRow}-G${reconBoxStart}` };
   diffCell.numFmt = NUM_FORMAT_CURRENCY;
   diffCell.font = { name: 'Arial', size: 11, bold: true, color: { argb: COLORS.ALERT_RED } };
 
@@ -1234,14 +1251,14 @@ export async function exportBudgetMatrixExcel(
   const ws = wb.addWorksheet('Executive Budget Matrix', { views: [{ showGridLines: true }] });
 
   // Title
-  ws.mergeCells('A1:J1');
+  ws.mergeCells('A1:K1');
   const t1 = ws.getCell('A1');
   t1.value = 'GOVERNMENT VOCATIONAL TRAINING INSTITUTE (W) SAMANABAD, FAISALABAD';
   t1.font = { name: 'Arial', size: 13, bold: true, color: { argb: COLORS.WHITE } };
   t1.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.NAVY_HEADER } };
   t1.alignment = { horizontal: 'center', vertical: 'middle' };
 
-  ws.mergeCells('A2:J2');
+  ws.mergeCells('A2:K2');
   const t2 = ws.getCell('A2');
   t2.value = `EXECUTIVE BUDGET POSITION MATRIX & EXPENDITURE MONITORING (${fiscalYear})`;
   t2.font = { name: 'Arial', size: 10.5, bold: true, color: { argb: COLORS.WHITE } };
@@ -1255,6 +1272,7 @@ export async function exportBudgetMatrixExcel(
     'Category',
     'Opening Budget (Rs.)',
     'Reappropriation (Rs.)',
+    'Receipts (Rs.)',
     'Total Budget (Rs.)',
     'Expenditure / Payments (Rs.)',
     'Remaining Balance (Rs.)',
@@ -1281,25 +1299,24 @@ export async function exportBudgetMatrixExcel(
     row.getCell(4).value = acc.category;
     row.getCell(5).value = acc.opening;
     row.getCell(6).value = acc.reappr;
-    // Live Formula: Total Budget = Opening + Reappr
-    row.getCell(7).value = { formula: `E${curr}+F${curr}` };
-    row.getCell(8).value = acc.payments;
-    // Live Formula: Remaining Balance = Total Budget - Payments
-    row.getCell(9).value = { formula: `G${curr}-H${curr}` };
-    // Live Formula: Utilization % = Payments / Total Budget
-    row.getCell(10).value = { formula: `IF(G${curr}>0, H${curr}/G${curr}, 0)` };
+    row.getCell(7).value = acc.receipts;
+    // Live Formula: Total Budget = Opening + Reappr + Receipts (same as screen)
+    row.getCell(8).value = { formula: `E${curr}+F${curr}+G${curr}` };
+    row.getCell(9).value = acc.payments;
+    row.getCell(10).value = { formula: `H${curr}-I${curr}` };
+    row.getCell(11).value = { formula: `IF(H${curr}>0, I${curr}/H${curr}, 0)` };
 
     row.getCell(1).alignment = { horizontal: 'center' };
     row.getCell(2).alignment = { horizontal: 'center' };
 
-    [5, 6, 7, 8, 9].forEach((c) => {
+    [5, 6, 7, 8, 9, 10].forEach((c) => {
       row.getCell(c).numFmt = NUM_FORMAT_CURRENCY;
       row.getCell(c).alignment = { horizontal: 'right' };
     });
-    row.getCell(10).numFmt = NUM_FORMAT_PERCENT;
-    row.getCell(10).alignment = { horizontal: 'right' };
+    row.getCell(11).numFmt = NUM_FORMAT_PERCENT;
+    row.getCell(11).alignment = { horizontal: 'right' };
 
-    for (let c = 1; c <= 10; c++) {
+    for (let c = 1; c <= 11; c++) {
       row.getCell(c).border = { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } };
     }
   });
@@ -1316,16 +1333,17 @@ export async function exportBudgetMatrixExcel(
   totRow.getCell(7).value = { formula: `SUM(G${startRow}:G${endRow})` };
   totRow.getCell(8).value = { formula: `SUM(H${startRow}:H${endRow})` };
   totRow.getCell(9).value = { formula: `SUM(I${startRow}:I${endRow})` };
-  totRow.getCell(10).value = { formula: `IF(G${endRow + 1}>0, H${endRow + 1}/G${endRow + 1}, 0)` };
+  totRow.getCell(10).value = { formula: `SUM(J${startRow}:J${endRow})` };
+  totRow.getCell(11).value = { formula: `IF(H${endRow + 1}>0, I${endRow + 1}/H${endRow + 1}, 0)` };
 
-  [5, 6, 7, 8, 9].forEach((c) => {
+  [5, 6, 7, 8, 9, 10].forEach((c) => {
     totRow.getCell(c).numFmt = NUM_FORMAT_CURRENCY;
     totRow.getCell(c).font = { name: 'Arial', size: 9.5, bold: true };
   });
-  totRow.getCell(10).numFmt = NUM_FORMAT_PERCENT;
-  totRow.getCell(10).font = { name: 'Arial', size: 9.5, bold: true };
+  totRow.getCell(11).numFmt = NUM_FORMAT_PERCENT;
+  totRow.getCell(11).font = { name: 'Arial', size: 9.5, bold: true };
 
-  for (let c = 1; c <= 10; c++) {
+  for (let c = 1; c <= 11; c++) {
     totRow.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.TOTALS_BG } };
     totRow.getCell(c).border = { top: { style: 'thin' }, bottom: { style: 'double' }, left: { style: 'thin' }, right: { style: 'thin' } };
   }

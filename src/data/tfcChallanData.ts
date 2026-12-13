@@ -499,10 +499,10 @@ export function classifyOtherFee(courseAbbr: string): OtherFeeDetails {
     return {
       classification: 'TUV_CERTIFICATION',
       label: 'TUV Rheinland Certification Fee',
-      targetAccountNo: 'Pending Directive / TEVTA Centralized',
-      targetAccountName: 'TFC Retained / Pending TEVTA Share',
-      actionRequired: 'Retained in TFC Pending TEVTA Transfer Policy',
-      notes: 'One-time certification fee, to be decided (likely part of TEVTA share)',
+      targetAccountNo: 'TEVTA share (manual)',
+      targetAccountName: 'TEVTA share',
+      actionRequired: '100% manual transfer to the TEVTA share',
+      notes: 'One-time certification fee — 100% manual transfer to the TEVTA share',
     };
   }
   return {

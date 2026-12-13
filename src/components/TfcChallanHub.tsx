@@ -16,10 +16,11 @@ import {
 } from '../data/tfcChallanData';
 import { TfcReceiptsReportView } from './TfcReceiptsReportView';
 import { TfcFeeRegisterView } from './TfcFeeRegisterView';
-import { TfcTransferStatement } from './TfcTransferStatement';
+import { TfcTransferStatement, computeTfcTransfer } from './TfcTransferStatement';
+import { addReportInfoSheet } from '../lib/excelExportEngine';
 import { TfcPendingDues } from './TfcPendingDues';
 import { TfcCourseMultiSelect } from './TfcCourseMultiSelect';
-import { formatPKR, formatCNIC, formatPakistaniDate, downloadCSVContent } from '../lib/formatters';
+import { formatPKR, formatCNIC, formatPakistaniDate, downloadCSVContent, reportFaceLine } from '../lib/formatters';
 import { getDataHealth, hasCache, recordDataProblem, recordDataSuccess } from '../lib/dataHealth';
 import { DataHealthBanner } from './DataHealthPanel';
 import { generateReceiptsRegisterPdf, generateHardCashBookPdf, generateDistributionOverviewPdf } from '../lib/tfcPdfGenerator';
@@ -192,7 +193,10 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
   activeSubTab: controlledSubTab,
   onSubTabChange,
 }) => {
-  const [challans, setChallans] = useState<TfcChallanRecord[]>(() => getStoredTfcChallans());
+  const [rawChallans, setChallans] = useState<TfcChallanRecord[]>(() => getStoredTfcChallans());
+  // Paid guard: only exact Paid enters any TFC report; anything else is excluded + warned.
+  const challans = useMemo(() => rawChallans.filter((c) => (c.challanStatus || '').trim().toLowerCase() === 'paid'), [rawChallans]);
+  const nonPaidChallans = useMemo(() => rawChallans.filter((c) => (c.challanStatus || '').trim().toLowerCase() !== 'paid'), [rawChallans]);
   const [isLoadingBackend, setIsLoadingBackend] = useState<boolean>(false);
   const [backendSyncStatus, setBackendSyncStatus] = useState<{
     lastSyncTime: string | null;
@@ -446,7 +450,12 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
       tuvCertificationShare += bd.bankProfit;
     }
 
+    const tr = computeTfcTransfer(filteredChallans).totals;
     return {
+      pupilFundsTransfer: tr.pupil75 + tr.excessBoard,
+      boardPayable: tr.boardPayable,
+      excessBoard: tr.excessBoard,
+      capAdjustedManual: tr.pupil75 + tr.excessBoard + tr.security + tr.scGross + tr.boardPayable + tr.tuv,
       grossTotal,
       tevtaShare,
       netPostingReceipts,
@@ -868,7 +877,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
       totalRow.getCell(8).numFmt = '#,##0';
       totalRow.getCell(9).numFmt = '#,##0';
 
-      const buffer = await workbook.xlsx.writeBuffer();
+      addReportInfoSheet(workbook); const buffer = await workbook.xlsx.writeBuffer();
       const blob = new Blob([buffer], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
@@ -1395,7 +1404,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
         grandRow.getCell(c).numFmt = '#,##0';
       }
 
-      const buffer = await workbook.xlsx.writeBuffer();
+      addReportInfoSheet(workbook); const buffer = await workbook.xlsx.writeBuffer();
       const blob = new Blob([buffer], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
@@ -1795,6 +1804,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
 
       {/* ------------------------------------------------------------- */}
       <DataHealthBanner ids={['tfc']} />
+      {nonPaidChallans.length > 0 && <div className="m-4 border-2 border-amber-600 bg-amber-50 text-amber-950 rounded-xl p-3 text-xs font-black">⚠ NON-PAID CHALLANS EXCLUDED — {nonPaidChallans.length} challan(s), Rs. {formatPKR(nonPaidChallans.reduce((a,c)=>a+(c.totalAmount||0),0), false)}: {[...new Set(nonPaidChallans.map(c=>c.challanStatus||'(blank)'))].join(', ')}. Only exact Paid is counted.</div>}
       {/* 2. EXECUTIVE RECONCILIATION KPI DECK (HIGH CONTRAST)           */}
       {/* ------------------------------------------------------------- */}
       <div className={`p-6 border-b ${darkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-300'}`}>
@@ -1873,10 +1883,10 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
               <CreditCard className="w-4 h-4 text-teal-600" />
             </div>
             <div className={`text-xl sm:text-2xl font-black font-mono ${darkMode ? 'text-teal-400' : 'text-teal-950'}`}>
-              {formatPKR(totals.pupil75Share, false)}
+              {formatPKR(totals.pupilFundsTransfer, false)}
             </div>
             <div className="text-[11px] font-bold text-teal-800 dark:text-teal-300 mt-1">
-              75% PF → A/C: 6580027832200022
+              75% PF + excess board → A/C: 6580027832200022
             </div>
           </div>
 
@@ -1913,10 +1923,10 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
               <Send className="w-4 h-4 text-indigo-600" />
             </div>
             <div className={`text-xl sm:text-2xl font-black font-mono ${darkMode ? 'text-indigo-400' : 'text-indigo-950'}`}>
-              {formatPKR(totals.bteSelfFinanceShare + totals.boardChargesShare, false)}
+              {formatPKR(totals.bteSelfFinanceShare + totals.boardPayable, false)}
             </div>
             <div className="text-[11px] font-bold text-indigo-800 dark:text-indigo-300 mt-1">
-              BTE: {formatPKR(totals.bteSelfFinanceShare, false)} | PBTE: {formatPKR(totals.boardChargesShare, false)}
+              BTE: {formatPKR(totals.bteSelfFinanceShare, false)} | PBTE: {formatPKR(totals.boardPayable, false)}
             </div>
           </div>
         </div>
@@ -2019,6 +2029,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
         {activeSubTab === 'OVERVIEW' && (
           <div className="space-y-6">
             {renderOverviewPartialBanner()}
+            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">Institute amount definition: cap-adjusted manual transfer total Rs. {formatPKR(totals.capAdjustedManual, false)} — board max 25/trade, excess board to Pupil Funds, TUV 100% manual to TEVTA.</div>
             <div
               className={`p-4 rounded-xl border text-xs flex items-start gap-3 ${
                 darkMode
@@ -2037,7 +2048,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
                 respective official bank accounts:
                 <ul className="list-disc pl-5 mt-1.5 space-y-1 font-medium">
                   <li>
-                    <strong>Pupil Funds Share (75%)</strong> → Transfer via Cheque to{' '}
+                    <strong>Pupil Funds Transfer</strong> → Transfer via Cheque to{' '}
                     <span className="font-mono font-bold underline">BOP Pupil Funds A/C (6580027832200022)</span>
                   </li>
                   <li>
@@ -2049,10 +2060,10 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
                     <span className="font-mono font-bold underline">BOP Short Course A/C (6580027832200033)</span>. Single Board fee of Rs. 1,500/trainee is retained in TFC for TTB Board charges, while Rs. 12 (25% TEVTA Share) is routed to HQ.
                   </li>
                   <li>
-                    <strong>Board Charges (PBTE / TTB)</strong> → Retained in TFC to pay the Punjab Board of Technical Education (PBTE) / Trade Testing Board (TTB) including Rs. 1,500/trainee from Beautician Self-Finance
+                    <strong>Board Charges (PBTE / TTB)</strong> → Retained in TFC to pay the Punjab Board of Technical Education (PBTE) / Trade Testing Board (TTB) including Rs. 1,500/trainee from Beautician Self-Finance; payable capped at 25 trainees/trade, excess board to Pupil Funds
                   </li>
                   <li>
-                    <strong>TUV Rheinland Certification Fees</strong> → Retained in TFC pending transfer directive from TEVTA HQ
+                    <strong>TUV Rheinland Certification Fees</strong> → 100% manual transfer to the TEVTA share
                   </li>
                 </ul>
               </div>
@@ -2117,10 +2128,10 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
                     {/* Row 2: Pupil Funds Share */}
                     <tr className={darkMode ? 'bg-emerald-950/20 hover:bg-emerald-950/30' : 'bg-emerald-50/50 hover:bg-emerald-50'}>
                       <td className="py-3.5 px-4 font-black text-emerald-800 dark:text-emerald-300">
-                        2. Pupil Funds Share (75%)
+                        2. Pupil Funds Transfer
                       </td>
                       <td className="py-3.5 px-4 text-slate-700 dark:text-slate-300">
-                        75% of Pupil Fund Fee Collected
+                        75% Pupil Fund + board dues above 25 trainees/trade
                       </td>
                       <td className="py-3.5 px-4">
                         <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-950 border border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-400/40">
@@ -2131,7 +2142,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
                         BOP Pupil Funds A/C (6580027832200022)
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono font-black text-emerald-800 dark:text-emerald-400 text-sm">
-                        {formatPKR(totals.pupil75Share, false)}
+                        {formatPKR(totals.pupilFundsTransfer, false)}
                       </td>
                     </tr>
 
@@ -2183,7 +2194,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
                         5. Board Registration & Exam Fee
                       </td>
                       <td className="py-3.5 px-4 text-slate-700 dark:text-slate-300">
-                        PBTE / TTB Board charges (including Rs. 1,500/trainee single board fee for BTE)
+                        PBTE / TTB board payable, capped at 25 trainees/trade (including Rs. 1,500/trainee single board fee for BTE)
                       </td>
                       <td className="py-3.5 px-4">
                         <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-cyan-100 text-cyan-950 border border-cyan-300 dark:bg-cyan-500/20 dark:text-cyan-300 dark:border-cyan-400/40">
@@ -2194,7 +2205,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
                         Punjab Board of Technical Education (PBTE) / TTB Board
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono font-black text-cyan-800 dark:text-cyan-400 text-sm">
-                        {formatPKR(totals.boardChargesShare, false)}
+                        {formatPKR(totals.boardPayable, false)}
                       </td>
                     </tr>
 
@@ -2208,11 +2219,11 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
                       </td>
                       <td className="py-3.5 px-4">
                         <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-purple-100 text-purple-950 border border-purple-300 dark:bg-purple-500/20 dark:text-purple-300 dark:border-purple-400/40">
-                          Earmarked in TFC
+                          Manual transfer to TEVTA
                         </span>
                       </td>
                       <td className="py-3.5 px-4 font-semibold text-slate-900 dark:text-slate-200">
-                        Pending TEVTA Directive (Likely Centralized Share)
+                        TEVTA share (manual)
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono font-black text-purple-800 dark:text-purple-400 text-sm">
                         {formatPKR(totals.tuvCertificationShare, false)}
@@ -2285,7 +2296,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
                     </h3>
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    Formula: <strong className="text-slate-900 dark:text-slate-200">Gross Amount less TEVTA Share</strong> (100% Tuition + 25% PF auto-deduction). Particular / Narration contains the full breakdown.
+                    Formula: <strong className="text-slate-900 dark:text-slate-200">Gross Amount less TEVTA Share</strong> (100% Tuition + 25% PF auto-deduction). Institute amount definition: net posting (gross − TEVTA share, minimum zero). Particular / Narration contains the full breakdown.
                   </p>
                 </div>
 
@@ -2834,6 +2845,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
               </div>
             </div>
 
+            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">Institute amount definition: portal InstituteTotal column.</div>
             {/* Hard CashBook Register Sketch Table Container */}
             <div
               className={`rounded-2xl border-2 overflow-hidden shadow-sm ${
@@ -3053,7 +3065,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
                 <FileSpreadsheet className="w-4 h-4 text-purple-600" />
                 <span>
                   <strong>Course-Wise Financial Breakdown:</strong> Aggregates collections across Matric Vocational,
-                  Diploma, CBT&A, BTE Self-Finance, and TUV Rheinland programs.
+                  Diploma, CBT&A, BTE Self-Finance, and TUV Rheinland programs. Definition: portal fee breakdown components — not cap-adjusted transfer amounts.
                 </span>
               </span>
             </div>
@@ -3295,6 +3307,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
           </div>
 
           {overviewScope.isPartial && <div className="mb-3">{renderOverviewPartialBanner()}</div>}
+          <p className="text-[9px] text-slate-600 mb-2">{reportFaceLine({period:activePeriodLabel,filters:selectedCourses.includes('ALL')?'All courses':selectedCourses.join(', '),rows:totals.count,basis:'Institute amount = cap-adjusted manual transfer total; board max 25/trade, excess board to Pupil Funds, TUV 100% manual to TEVTA',source:'BOP TFC Distribution Overview'})}</p>
 
           {/* KPI strip mirroring the on-screen cards */}
           <table className="w-full text-[9px] border-collapse border border-slate-400 mb-3">
@@ -3311,9 +3324,9 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
                 <td className="border border-slate-300 p-1">{formatPKR(totals.grossTotal, false)}</td>
                 <td className="border border-slate-300 p-1">{formatPKR(totals.tevtaShare, false)}</td>
                 <td className="border border-slate-300 p-1">{formatPKR(totals.netPostingReceipts, false)}</td>
-                <td className="border border-slate-300 p-1">{formatPKR(totals.pupil75Share, false)}</td>
+                <td className="border border-slate-300 p-1">{formatPKR(totals.pupilFundsTransfer, false)}</td>
                 <td className="border border-slate-300 p-1">{formatPKR(totals.securityShare, false)}</td>
-                <td className="border border-slate-300 p-1">{formatPKR(totals.bteSelfFinanceShare + totals.boardChargesShare, false)}</td>
+                <td className="border border-slate-300 p-1">{formatPKR(totals.bteSelfFinanceShare + totals.boardPayable, false)}</td>
               </tr>
             </tbody>
           </table>
@@ -3338,11 +3351,11 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
                 <td className="border border-slate-300 p-1.5 text-right font-mono font-bold">{formatPKR(totals.tevtaShare, false)}</td>
               </tr>
               <tr>
-                <td className="border border-slate-300 p-1.5 font-bold">2. Pupil Funds Share (75%)</td>
-                <td className="border border-slate-300 p-1.5">75% of Pupil Fund Fee Collected</td>
+                <td className="border border-slate-300 p-1.5 font-bold">2. Pupil Funds Transfer</td>
+                <td className="border border-slate-300 p-1.5">75% Pupil Fund + board dues above 25 trainees/trade</td>
                 <td className="border border-slate-300 p-1.5">Issue Cheque from TFC</td>
                 <td className="border border-slate-300 p-1.5 font-mono font-bold">BOP Pupil Funds A/C (6580027832200022)</td>
-                <td className="border border-slate-300 p-1.5 text-right font-mono font-bold">{formatPKR(totals.pupil75Share, false)}</td>
+                <td className="border border-slate-300 p-1.5 text-right font-mono font-bold">{formatPKR(totals.pupilFundsTransfer, false)}</td>
               </tr>
               <tr>
                 <td className="border border-slate-300 p-1.5 font-bold">3. Student Caution Deposits</td>
@@ -3360,16 +3373,16 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
               </tr>
               <tr>
                 <td className="border border-slate-300 p-1.5 font-bold">5. Board Registration & Exam Fee</td>
-                <td className="border border-slate-300 p-1.5">PBTE / TTB Board charges (including Rs. 1,500/trainee single board fee for BTE)</td>
+                <td className="border border-slate-300 p-1.5">PBTE / TTB board payable, capped at 25 trainees/trade (including Rs. 1,500/trainee single board fee for BTE)</td>
                 <td className="border border-slate-300 p-1.5">Retained in TFC for PBTE/TTB</td>
                 <td className="border border-slate-300 p-1.5">Punjab Board of Technical Education (PBTE) / TTB Board</td>
-                <td className="border border-slate-300 p-1.5 text-right font-mono font-bold">{formatPKR(totals.boardChargesShare, false)}</td>
+                <td className="border border-slate-300 p-1.5 text-right font-mono font-bold">{formatPKR(totals.boardPayable, false)}</td>
               </tr>
               <tr>
                 <td className="border border-slate-300 p-1.5 font-bold">6. TUV Rheinland Certification</td>
                 <td className="border border-slate-300 p-1.5">One-time certification fee from trainees</td>
-                <td className="border border-slate-300 p-1.5">Earmarked in TFC</td>
-                <td className="border border-slate-300 p-1.5">Pending TEVTA Directive (Likely Centralized Share)</td>
+                <td className="border border-slate-300 p-1.5">Manual transfer to TEVTA</td>
+                <td className="border border-slate-300 p-1.5">TEVTA share (manual)</td>
                 <td className="border border-slate-300 p-1.5 text-right font-mono font-bold">{formatPKR(totals.tuvCertificationShare, false)}</td>
               </tr>
               <tr className="bg-slate-200 font-black">
@@ -3437,6 +3450,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
             </div>
           </div>
 
+          <p className="text-[9px] text-slate-600 mb-2">{reportFaceLine({period:activePeriodLabel,filters:selectedCourses.includes('ALL')?'All courses':selectedCourses.join(', '),rows:filteredChallans.length,basis:'Institute amount = portal InstituteTotal column',source:'BOP TFC Hard CashBook'})}</p>
           {/* Table */}
           <table className="w-full text-[8.5px] border-collapse border border-slate-400">
             <thead>

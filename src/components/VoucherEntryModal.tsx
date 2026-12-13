@@ -19,6 +19,7 @@ import { isBankChargeVoucher } from './BankChargeModal';
 import { AccountHeadBadge, parseAccountHead, AccountTagType } from './AccountHeadTag';
 import { formatSaveErrorMessage } from '../lib/voucherSync';
 import { toIsoDate, formatPakistaniDate } from '../lib/formatters';
+import { entryBankOpeningReceipts } from '../lib/entryBankBalance';
 import { AnimatedSplashLogos } from './AnimatedSplashLogos';
 import {
   computeHeadAvailableBalance,
@@ -433,22 +434,22 @@ export const VoucherEntryModal: React.FC<VoucherEntryModalProps> = ({
   // 1. TOP: Dynamic Available Bank Balance Calculation
   // Opening Balance + Live Dynamic Receipts in this Bank - Total Payments in this Bank
   // =========================================================================
-  const currentBankBalance = useMemo(() => {
+  const currentBankBalanceInfo = useMemo(() => {
     const bankKey = selectedBankObj.key;
-    const opening = selectedBankObj.openingBal || 0;
-
-    // Dynamically calculate total receipts for this bank from authentic receipts + user custom receipts
-    const dynamicReceipts = Math.max(
-      selectedBankObj.receiptsBal || 0,
-      computeDynamicBankReceipts(bankKey)
-    );
+    // Live CashBook exactly when live (no floors); otherwise the old seed/
+    // dynamic route, visibly labelled fallback below.
+    const src = entryBankOpeningReceipts(bankKey, selectedBankObj.openingBal || 0,
+      Math.max(selectedBankObj.receiptsBal || 0, computeDynamicBankReceipts(bankKey)));
+    const opening = src.opening;
+    const dynamicReceipts = src.receipts;
 
     const totalPaymentsInThisBank = existingVouchers
       .filter((v) => v.bankAccount === bankAccount && (!voucherToAmend || v.srNo !== voucherToAmend.srNo))
       .reduce((sum, v) => sum + (v.chequeAmountNet || 0) + (v.incomeTaxAmount || 0) + (v.praAmount || 0), 0);
 
-    return opening + dynamicReceipts - totalPaymentsInThisBank;
+    return { balance: opening + dynamicReceipts - totalPaymentsInThisBank, live: src.live };
   }, [selectedBankObj, bankAccount, existingVouchers, voucherToAmend, budgetVersion]);
+  const currentBankBalance = currentBankBalanceInfo.balance;
 
   // =========================================================================
   // 2. BOTTOM: Dynamic Available Account Head Balance & FY Expenditure
@@ -1141,7 +1142,7 @@ export const VoucherEntryModal: React.FC<VoucherEntryModalProps> = ({
                   <span>1. Party &amp; Banking Details</span>
                 </h4>
                 <div className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-mono font-black text-[11px]">
-                  Available {selectedBankObj.shortName} Balance: Rs. {currentBankBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  Available {selectedBankObj.shortName} Balance: Rs. {currentBankBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · {currentBankBalanceInfo.live ? 'Live CashBook' : 'Seed fallback — CashBook not live'}
                 </div>
               </div>
 

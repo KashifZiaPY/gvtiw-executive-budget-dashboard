@@ -243,9 +243,28 @@ export function toIsoDate(d: string | Date | number | null | undefined): string 
  * The UTF-8 BOM also makes Excel read arrows, dashes and other Unicode text
  * correctly.
  */
+export function appBuildStamp(): string { return typeof __APP_COMMIT_SHA__ !== 'undefined' ? __APP_COMMIT_SHA__ : 'local'; }
+
+/** One shared report-face line. Callers supply what only they know
+ *  (period/filters/rows/basis); generated time and build stamp are added
+ *  here so prints and exports cannot silently omit them. */
+export function reportFaceLine(o: { period?: string; filters?: string; rows?: number; basis?: string; source?: string } = {}): string {
+  const stamp = appBuildStamp();
+  return [
+    o.source ? `Source: ${o.source}` : 'Source: e-Accounts 33028',
+    o.period ? `Period: ${o.period}` : '',
+    o.filters ? `Filters: ${o.filters}` : '',
+    o.basis ? `Basis: ${o.basis}` : '',
+    o.rows !== undefined ? `Rows: ${o.rows}` : '',
+    `Generated: ${new Date().toLocaleString('en-GB')}`,
+    `Build: ${stamp}`,
+  ].filter(Boolean).join(' · ');
+}
+
 export function downloadCSVContent(content: string, filename: string): void {
   const warning = dataHealthWarning();
-  const blob = new Blob(['\uFEFF', warning ? `"${warning.replace(/"/g, '""')}"\n` + content : content], { type: 'text/csv;charset=utf-8;' });
+  const info = `\n"${reportFaceLine().replace(/"/g, '""')}"`;
+  const blob = new Blob(['\uFEFF', (warning ? `"${warning.replace(/"/g, '""')}"\n` + content : content) + info], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);
