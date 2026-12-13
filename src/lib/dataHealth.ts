@@ -12,7 +12,7 @@ const DEFS = [
   ['cashbook-PF', 'PF CashBook', true], ['cashbook-FC', 'FC CashBook', true],
   ['cashbook-SEC', 'SEC CashBook', true], ['cashbook-SC', 'SC CashBook', true],
   ['cashbook-AA', 'AAA CashBook', true], ['ns-own', 'NS & OWN', false],
-  ['tfc', 'BOP Fee Challans (TFC)', false], ['payees', 'Payee list', false],
+  ['tfc', 'TFC Fee Challans (TFC Cash Book tab)', false], ['payees', 'Payee list', false],
 ] as const;
 const KEY = 'gvtiw_live_data_health_v1';
 export const DATA_HEALTH_EVENT = 'gvtiw_data_health_updated';
@@ -24,17 +24,25 @@ function persist(all: DataSourceHealth[]) {
 }
 export function getDataHealth(): DataSourceHealth[] {
   const old = saved();
-  return DEFS.map(([id, label, required]) => ({
-    id, label, required, state: 'seed', lastSuccessAt: null, lastAttemptAt: null,
-    rowCount: null, message: required ? 'Not checked yet' : 'Not opened yet', ...old[id],
-  } as DataSourceHealth));
+  return DEFS.map(([id, label, required]) => {
+    const source = {
+      id, label, required, state: 'seed', lastSuccessAt: null, lastAttemptAt: null,
+      rowCount: null, message: required ? 'Not checked yet' : 'Not opened yet', ...old[id],
+    } as DataSourceHealth;
+    source.label = label;
+    // TFC is the BOP_TFC_RAW sheet tab, never portal-live; an unattempted
+    // load is not seed data in use, and a good load is LOADED, not live.
+    if (id === 'tfc' && !source.lastAttemptAt) source.message = 'BOP_TFC_RAW sheet tab — not portal-live; not loaded yet';
+    if (id === 'tfc' && source.state === 'live') source.message = 'Loaded from BOP_TFC_RAW sheet tab (not portal-live)';
+    return source;
+  });
 }
 function update(id: string, patch: Partial<DataSourceHealth>) {
   const all = getDataHealth().map((s) => s.id === id ? { ...s, ...patch } : s); persist(all);
 }
 export function recordDataSuccess(id: string, rowCount: number | null = null) {
   const now = new Date().toISOString();
-  update(id, { state: 'live', lastSuccessAt: now, lastAttemptAt: now, rowCount, message: 'Live' });
+  update(id, { state: 'live', lastSuccessAt: now, lastAttemptAt: now, rowCount, message: id === 'tfc' ? 'Loaded from BOP_TFC_RAW sheet tab (not portal-live)' : 'Live' });
 }
 export function recordDataDetail(id: string, detail: string) {
   const prev = getDataHealth().find((s) => s.id === id);
@@ -44,9 +52,11 @@ export function recordDataProblem(id: string, opts: { hasCache?: boolean; seed?:
   const prev = getDataHealth().find((s) => s.id === id);
   const state: DataSourceState = opts.hasCache ? 'stale' : opts.seed ? 'seed' : 'failed';
   const detail = opts.error instanceof Error ? opts.error.message : typeof opts.error === 'string' ? opts.error : '';
+  const base = id === 'tfc'
+    ? state === 'stale' ? 'Sheet refresh failed — last good tab data kept' : 'Built-in fallback — sheet tab not loaded'
+    : state === 'stale' ? 'Refresh failed — last good data kept' : state === 'seed' ? 'Built-in fallback data' : 'Data could not be loaded';
   update(id, { state, lastAttemptAt: new Date().toISOString(), rowCount: opts.rowCount ?? prev?.rowCount ?? null,
-    message: state === 'stale' ? 'Refresh failed — last good data kept' : state === 'seed' ? 'Built-in fallback data' : 'Data could not be loaded',
-    ...(detail ? { message: `${state === 'stale' ? 'Refresh failed — last good data kept' : state === 'seed' ? 'Built-in fallback data' : 'Data could not be loaded'} (${detail.slice(0, 90)})` } : {}) });
+    message: detail ? `${base} (${detail.slice(0, 90)})` : base });
 }
 export function markDataSeed(id: string, rowCount: number | null = null, message = 'Built-in fallback data') {
   update(id, { state: 'seed', rowCount, message });
@@ -63,7 +73,7 @@ export function overallDataHealth(all = getDataHealth()) {
   } as const;
 }
 export function dataHealthWarning(ids?: string[]): string {
-  const all = getDataHealth().filter((s) => (!ids || ids.includes(s.id)) && s.state !== 'live' && (s.required || s.lastAttemptAt || ids));
+  const all = getDataHealth().filter((s) => (!ids || ids.includes(s.id)) && s.state !== 'live' && !(s.id === 'tfc' && !s.lastAttemptAt) && (s.required || s.lastAttemptAt || ids));
   if (!all.length) return '';
   return `DATA WARNING — NOT FULLY LIVE: ${all.map((s) => `${s.label}: ${s.state.toUpperCase()}${s.lastSuccessAt ? `, last good ${new Date(s.lastSuccessAt).toLocaleString('en-GB')}` : ', no successful live load recorded'}`).join('; ')}`;
 }
