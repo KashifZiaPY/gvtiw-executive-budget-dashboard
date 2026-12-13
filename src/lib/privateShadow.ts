@@ -1,4 +1,5 @@
-import { appsScriptPost, getSessionPin } from './appsScriptApi';
+import { appsScriptPost, getSessionPin, isGuestSession } from './appsScriptApi';
+import { parseGoogleSheetRawToTfcChallans } from '../data/tfcChallanData';
 import { recordDataDetail } from './dataHealth';
 
 // Phase 6 shadow proof only: displayed data always remains the public feed.
@@ -100,7 +101,7 @@ export async function shadowNsOwn(publicGrid: string[][]): Promise<void> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90000);
   try {
-    const { json } = await appsScriptPost('readSources', { sources: ['ns-own'] }, { pin, signal: controller.signal });
+    const { json } = await appsScriptPost('readSources', { sources: ['ns-own'], fresh: true }, { pin, signal: controller.signal });
     if (getSessionPin() !== pin) return; // locked/relogged mid-check: never rewrite cleared health
     const source = json?.sources?.['ns-own'];
     recordDataDetail('ns-own', json?.success && source?.ok
@@ -251,7 +252,7 @@ async function runHeadsShadow(): Promise<void> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 120000);
   try {
-    const { json } = await appsScriptPost('readSources', { sources: eligible }, { pin, signal: controller.signal });
+    const { json } = await appsScriptPost('readSources', { sources: eligible, fresh: true }, { pin, signal: controller.signal });
     if (getSessionPin() !== pin) return; // locked/relogged mid-check: never rewrite cleared health
     const duration = Date.now() - started;
     for (const id of eligible) {
@@ -265,5 +266,406 @@ async function runHeadsShadow(): Promise<void> {
   } catch {
     if (getSessionPin() === pin) for (const id of eligible)
       recordDataDetail(id, `private shadow ${controller.signal.aborted ? 'timed out' : 'unavailable'} · meta unknown${secs(Date.now() - started)}`);
+  } finally { clearTimeout(timer); }
+}
+
+// ---- Core group shadow (Dashboard + vouchers + six CashBooks) + TFC ----
+// Same rule as v3/heads: the public feed is always what is displayed; this
+// only proves a private read would be consumed identically. Counts, field
+// names, positions and classes only in the detail — no figures, names or
+// identifiers are stored. The core group sits inside the 20-second sync, so
+// it runs once per page session (reload to retest), never per cycle, with
+// no retry loop. It is a separate POST from the proven heads group (the
+// source sets are disjoint, so nothing is read twice) and a failure in one
+// group can never delay or break the other. Every shadow read sends
+// fresh:true: backend sources are short-cached since updated10, and a
+// cached copy compared against a fresh public fetch could false-differ.
+//
+// Header handling needs no assumed offset for Dashboard/vouchers/CashBook
+// receipts: the real parsers select rows by content (valid head code,
+// positive serial, dated positive receipt), so the adapter only drops
+// hidden/filtered rows (which public gviz omits, proven by rowMeta) and
+// lets each parser's own selection skip headers, totals and blanks. The
+// one positional point is CashBook K3, read from the private row whose
+// metadata says sheet row 3 (rows[2] when rowMeta starts at 1), never from
+// a guessed gviz index. TFC is different: its current feed is an Apps
+// Script values read, not gviz, so hidden/filtered rows are KEPT and only
+// counted.
+
+function adaptedVisible(source: any) {
+  if (!Array.isArray(source?.rows) || !Array.isArray(source?.rowMeta) || source.rowMeta.length !== source.rows.length) return null;
+  const meta: ShadowRowMeta[] = source.rowMeta;
+  const kept = source.rows.map((row: unknown, i: number) => ({ row, meta: meta[i] }))
+    .filter((e: any) => !e.meta.hidden && !e.meta.filtered);
+  return {
+    rows: kept.map((e: any) => e.row), keptMeta: kept.map((e: any) => e.meta),
+    hidden: meta.filter((m) => m.hidden).length,
+    filtered: meta.filter((m) => !m.hidden && m.filtered).length,
+  };
+}
+const valueClass = (v: unknown): string =>
+  v === null || v === undefined || v === '' ? 'blank'
+    : typeof v === 'number' ? (v === 0 ? 'zero' : 'number')
+    : typeof v === 'string' && /^[-–—]+$/.test(v.trim()) ? 'dash' : 'text';
+// Positional record comparison: first difference as position/field/classes
+// only, plus a per-field difference count. Values never leave this function.
+function diffRecords(a: any[], b: any[], fields: readonly string[]) {
+  const counts: Record<string, number> = {}; let first = '';
+  for (let i = 0; i < Math.min(a.length, b.length); i++)
+    for (const f of fields) if (a[i][f] !== b[i][f]) {
+      counts[f] = (counts[f] || 0) + 1;
+      if (!first) first = `row ${i + 1} ${f} ${valueClass(a[i][f])}/${valueClass(b[i][f])}`;
+    }
+  if (!first && a.length !== b.length) first = 'row-count';
+  const summary = fields.filter((f) => counts[f]).map((f) => `${f}:${counts[f]}`).join(',');
+  return { counts, first, summary };
+}
+const diffLabel = (d: { first: string; summary: string }) =>
+  d.first ? ` · first diff ${d.first}${d.summary ? ` · field diffs ${d.summary}` : ''}` : '';
+// Backend durationMs is the source's own fresh read; the bundle time is the
+// whole POST. Both are shown when the backend measured the source.
+const readSecs = (source: any, bundleMs?: number) =>
+  (typeof source?.durationMs === 'number' ? ` · read ${(source.durationMs / 1000).toFixed(1)}s` : '')
+  + (bundleMs === undefined ? '' : ` · bundle ${(bundleMs / 1000).toFixed(1)}s`);
+// Backend error codes are fixed classes (e.g. a not-configured source);
+// anything not code-shaped is never stored.
+const unavailableLabel = (source: any, bundleMs?: number) =>
+  `private shadow unavailable${typeof source?.error === 'string' && /^[A-Z][A-Z_]{0,40}$/.test(source.error) ? ` (${source.error})` : ''} · ${metaLabel(source?.meta)}${readSecs(source, bundleMs)}`;
+
+// Verbatim replica of syncDirectFromGoogleSheet's cleanNum.
+export function dashboardCleanNum(val: any): number {
+  if (val === null || val === undefined) return 0;
+  const s = String(val).replace(/,/g, '').trim();
+  if (s === '-' || s === '') return 0;
+  if (s.startsWith('(') && s.endsWith(')')) {
+    const n = parseFloat(s.slice(1, -1));
+    return isNaN(n) ? 0 : -n;
+  }
+  const n = parseFloat(s);
+  return isNaN(n) ? 0 : n;
+}
+export interface DashboardSnapshot { rows: unknown; validCodes: string[]; accountCodes: string[] }
+// The Dashboard parser's own row selection and raw consumed inputs, in sheet
+// order: code, C description, D opening, E reappropriation, F receipts,
+// G payments, H balance, J activity (display text first, as the parser
+// reads it). Raw inputs are gated even where the screen later overwrites
+// them (Account Heads openings, NS receipts forced 0, recomputed balance,
+// AAA separation) — stricter than the displayed result, never looser.
+export function consumedDashboardRows(rows: unknown, validCodes: string[], accountCodes: string[]) {
+  const valid = new Set(validCodes), accounts = new Set(accountCodes), out: any[] = [];
+  if (!Array.isArray(rows)) return out;
+  for (const r of rows as any[]) {
+    const c = r?.c;
+    if (!c || c.length < 8) continue;
+    const codeRaw = c[1]?.v;
+    if (!codeRaw || typeof codeRaw !== 'string') continue;
+    const code = codeRaw.trim();
+    if (!valid.has(code) || code.includes('SUBTOTAL') || code.includes('GRAND')) continue;
+    if (!accounts.has(code)) continue;
+    out.push({
+      code,
+      description: c[2]?.v ? String(c[2].v).trim() : '',
+      opening: dashboardCleanNum(c[3]?.v), reappr: dashboardCleanNum(c[4]?.v),
+      receipts: dashboardCleanNum(c[5]?.v), payments: dashboardCleanNum(c[6]?.v),
+      balance: dashboardCleanNum(c[7]?.v),
+      activity: c[9]?.f || c[9]?.v ? String(c[9]?.f || c[9]?.v).trim() : '',
+    });
+  }
+  return out;
+}
+const DASHBOARD_FIELDS = ['code', 'description', 'opening', 'reappr', 'receipts', 'payments', 'balance', 'activity'] as const;
+export function compareDashboard(snapshot: DashboardSnapshot, source: any, bundleMs?: number): string {
+  const adapted = adaptedVisible(source);
+  if (!adapted) return `private shadow metadata unavailable · ${metaLabel(source?.meta)}${readSecs(source, bundleMs)}`;
+  const a = consumedDashboardRows(snapshot.rows, snapshot.validCodes, snapshot.accountCodes);
+  const b = consumedDashboardRows(adapted.rows, snapshot.validCodes, snapshot.accountCodes);
+  const d = diffRecords(a, b, DASHBOARD_FIELDS);
+  return `private shadow ${d.first ? 'mismatch' : 'exact-consumed'} · heads ${a.length}/${b.length}`
+    + ` · rows ${Array.isArray(snapshot.rows) ? snapshot.rows.length : 0}/${adapted.rows.length}`
+    + ` · dropped hidden ${adapted.hidden} filtered ${adapted.filtered}${diffLabel(d)}`
+    + ` · ${metaLabel(source.meta)}${readSecs(source, bundleMs)}`;
+}
+
+// The vouchers parser's own helpers, verbatim: strings read display text
+// (.f) first — so cheque leading zeros and date text judge exactly as
+// displayed — numbers are parseFloat of the raw .v.
+function voucherGetVal(c: any[], idx: number): string {
+  if (!c || idx >= c.length || !c[idx]) return '';
+  if (c[idx].f !== undefined && c[idx].f !== null) return String(c[idx].f);
+  if (c[idx].v !== undefined && c[idx].v !== null) return String(c[idx].v);
+  return '';
+}
+function voucherGetNum(c: any[], idx: number): number {
+  if (!c || idx >= c.length || !c[idx]) return 0;
+  const num = parseFloat(c[idx].v);
+  return isNaN(num) ? 0 : num;
+}
+// Every consumed voucher field (A:W), sheet order, before the local deleted
+// filter and sort — those apply identically to either feed.
+export function consumedVoucherRows(rows: unknown) {
+  const out: any[] = [];
+  if (!Array.isArray(rows)) return out;
+  for (const r of rows as any[]) {
+    const c = r?.c || [];
+    if (!c || c.length < 2) continue;
+    const sr = voucherGetVal(c, 0);
+    if (!sr) continue;
+    const srNum = parseInt(sr, 10);
+    if (isNaN(srNum) || srNum <= 0) continue;
+    out.push({
+      srNo: srNum, payeeName: voucherGetVal(c, 1).trim(), ntnCnic: voucherGetVal(c, 2).trim(),
+      billNo: voucherGetVal(c, 3).trim(), billDate: voucherGetVal(c, 4).trim(),
+      chequeNoNet: voucherGetVal(c, 5).trim(), chequeDate: voucherGetVal(c, 6).trim(),
+      chequeAmountNet: voucherGetNum(c, 7), accountHead: voucherGetVal(c, 8).trim(),
+      gstAmount: voucherGetNum(c, 9), praAmount: voucherGetNum(c, 10),
+      chequeNoPra: voucherGetVal(c, 11).trim(), incomeTaxAmount: voucherGetNum(c, 12),
+      chequeNoIncomeTax: voucherGetVal(c, 13).trim(), billAmountGross: voucherGetNum(c, 14),
+      description: voucherGetVal(c, 15).trim(), entryStatus: voucherGetVal(c, 16).trim(),
+      timestamp: voucherGetVal(c, 17).trim(), bankAccount: voucherGetVal(c, 18).trim(),
+      billAmtExclTax: voucherGetNum(c, 19), praTaxOnBill: voucherGetNum(c, 20),
+      voucherNo: voucherGetVal(c, 21).trim(), preEntryBalance: voucherGetNum(c, 22),
+    });
+  }
+  return out;
+}
+const VOUCHER_FIELDS = ['srNo', 'payeeName', 'ntnCnic', 'billNo', 'billDate', 'chequeNoNet', 'chequeDate',
+  'chequeAmountNet', 'accountHead', 'gstAmount', 'praAmount', 'chequeNoPra', 'incomeTaxAmount',
+  'chequeNoIncomeTax', 'billAmountGross', 'description', 'entryStatus', 'timestamp', 'bankAccount',
+  'billAmtExclTax', 'praTaxOnBill', 'voucherNo', 'preEntryBalance'] as const;
+export function compareVouchers(publicRows: unknown, source: any, guest: boolean, bundleMs?: number): string {
+  const adapted = adaptedVisible(source);
+  if (!adapted) return `private shadow metadata unavailable · ${metaLabel(source?.meta)}${readSecs(source, bundleMs)}`;
+  const a = consumedVoucherRows(publicRows), b = consumedVoucherRows(adapted.rows);
+  // Guest: the backend blanks column C server-side, so C is never compared
+  // against the public feed; instead every private C must be blank — all
+  // payload rows (header, hidden/filtered and trailing too), not only the
+  // consumed vouchers.
+  const fields = guest ? VOUCHER_FIELDS.filter((f) => f !== 'ntnCnic') : VOUCHER_FIELDS;
+  const d = diffRecords(a, b, fields);
+  const privateBlankC = (source.rows as any[]).filter((r) => voucherGetVal(r?.c || [], 2).trim() === '').length;
+  const guestOk = !guest || privateBlankC === source.rows.length;
+  const first = d.first || (guestOk ? '' : 'guest column C not blank');
+  return `private shadow ${first ? 'mismatch' : 'exact-consumed'} · vouchers ${a.length}/${b.length}`
+    + ` · rows ${Array.isArray(publicRows) ? publicRows.length : 0}/${adapted.rows.length}`
+    + ` · dropped hidden ${adapted.hidden} filtered ${adapted.filtered}`
+    + (guest ? ` · guest column C blank ${privateBlankC}/${source.rows.length}` : '')
+    + (first && !d.first ? ` · first diff ${first}` : diffLabel(d))
+    + ` · ${metaLabel(source.meta)}${readSecs(source, bundleMs)}`;
+}
+
+// The CashBook parser's own helpers, verbatim (its getVal trims, its getNum
+// strips commas from string values; month is derived from the date text).
+function cashbookGetVal(c: any[], idx: number): string {
+  if (!c || idx >= c.length || !c[idx]) return '';
+  if (c[idx].f !== undefined && c[idx].f !== null) return String(c[idx].f).trim();
+  if (c[idx].v !== undefined && c[idx].v !== null) return String(c[idx].v).trim();
+  return '';
+}
+function cashbookGetNum(c: any[], idx: number): number {
+  if (!c || idx >= c.length || !c[idx]) return 0;
+  const val = c[idx].v;
+  const num = typeof val === 'number' ? val : parseFloat(String(val).replace(/,/g, '').trim());
+  return isNaN(num) ? 0 : num;
+}
+function cashbookMonth(dtStr: string): string {
+  const lower = (dtStr || '').toLowerCase();
+  if (lower.includes('sep') || lower.includes('-09-') || lower.includes('/09/')) return 'September';
+  if (lower.includes('aug') || lower.includes('-08-') || lower.includes('/08/')) return 'August';
+  if (lower.includes('jul') || lower.includes('-07-') || lower.includes('/07/')) return 'July';
+  if (lower.includes('oct')) return 'October';
+  if (lower.includes('nov')) return 'November';
+  if (lower.includes('dec')) return 'December';
+  return 'July';
+}
+// Receipts are all the app consumes from a CashBook sheet besides K3
+// (checked: this fetcher is the only CashBook sheet route): dated rows with
+// a positive receipt, positional id, display-text date/cheque/head fields.
+export function consumedCashbookReceipts(rows: unknown, key: string) {
+  const out: any[] = []; let counter = 1;
+  if (!Array.isArray(rows)) return out;
+  for (const r of rows as any[]) {
+    const c = r?.c || [];
+    if (!c || c.length === 0) continue;
+    const date = cashbookGetVal(c, 1), receipts = cashbookGetNum(c, 8), head = cashbookGetVal(c, 6);
+    if (!date || receipts <= 0) continue;
+    out.push({
+      id: `${key}-R${counter++}`, date, month: cashbookMonth(date),
+      particulars: cashbookGetVal(c, 4), paidToBy: cashbookGetVal(c, 5),
+      head, chq: cashbookGetVal(c, 7), amount: receipts,
+    });
+  }
+  return out;
+}
+// One K3 cell judged by the parser's own rules (number, numeric text, dash
+// or zero; anything else is no opening, exactly as the app treats it).
+function k3CellValue(cell: any): number | null {
+  if (cell === null || cell === undefined) return null;
+  const rawVal = cell.v;
+  if (rawVal !== null && rawVal !== undefined && rawVal !== '' && rawVal !== '-') {
+    const parsedNum = typeof rawVal === 'number' ? rawVal : parseFloat(String(rawVal).replace(/,/g, '').trim());
+    return isNaN(parsedNum) ? null : parsedNum;
+  }
+  return rawVal === '-' || rawVal === 0 ? 0 : null;
+}
+function openingLabelSearch(rows: any[]): number | null {
+  for (const r of rows) {
+    const c = r?.c;
+    if (!c || c.length <= 10) continue;
+    const jVal = String(c[9]?.v || c[9]?.f || '').toLowerCase();
+    if (jVal.includes('opening balance') && c[10]) {
+      const v = c[10].v;
+      if (typeof v === 'number') return v;
+      const p = parseFloat(String(v || '').replace(/,/g, '').trim());
+      if (!isNaN(p)) return p;
+    }
+  }
+  return null;
+}
+// Public opening exactly as the app computes it: gviz rows[1] column K,
+// then its label search over the first five gviz rows.
+export function publicCashbookOpening(rows: unknown): number | null {
+  if (!Array.isArray(rows)) return null;
+  const primary = rows.length > 1 && (rows[1] as any)?.c && (rows[1] as any).c.length > 10
+    ? k3CellValue((rows[1] as any).c[10]) : null;
+  return primary !== null ? primary : openingLabelSearch((rows as any[]).slice(0, 5));
+}
+// Private opening: K3 from the row whose metadata says sheet row 3, then
+// the same label search over the public window exactly: the first five
+// visible rows after the header row gviz drops. (Sheet rows up to 6 is
+// NOT that window — hidden/filtered rows push the public first five
+// further down, and the header itself is never searched.)
+export function privateCashbookOpening(source: any): number | null {
+  if (!Array.isArray(source?.rows) || !Array.isArray(source?.rowMeta)) return null;
+  const i = source.rowMeta.findIndex((m: ShadowRowMeta) => m?.row === 3);
+  const primary = i >= 0 && source.rows[i]?.c?.length > 10 ? k3CellValue(source.rows[i].c[10]) : null;
+  if (primary !== null) return primary;
+  return openingLabelSearch(source.rows.filter((_: unknown, j: number) =>
+    source.rowMeta[j]?.row > 1 && !source.rowMeta[j]?.hidden && !source.rowMeta[j]?.filtered).slice(0, 5));
+}
+const RECEIPT_FIELDS = ['id', 'date', 'month', 'particulars', 'paidToBy', 'head', 'chq', 'amount'] as const;
+export function compareCashbook(key: string, publicRows: unknown, source: any, bundleMs?: number): string {
+  const adapted = adaptedVisible(source);
+  if (!adapted) return `private shadow metadata unavailable · ${metaLabel(source?.meta)}${readSecs(source, bundleMs)}`;
+  const a = consumedCashbookReceipts(publicRows, key), b = consumedCashbookReceipts(adapted.rows, key);
+  const d = diffRecords(a, b, RECEIPT_FIELDS);
+  const openA = publicCashbookOpening(publicRows), openB = privateCashbookOpening(source);
+  const k3Ok = openA === openB;
+  const k3Meta = (source.rowMeta as ShadowRowMeta[]).find((m) => m?.row === 3);
+  const first = !k3Ok ? `K3 opening ${valueClass(openA)}/${valueClass(openB)}` : d.first;
+  return `private shadow ${first ? 'mismatch' : 'exact-consumed'} · receipts ${a.length}/${b.length}`
+    + ` · K3 ${k3Ok ? 'exact' : 'differs'}${k3Meta?.hidden || k3Meta?.filtered ? ' (sheet row 3 hidden/filtered)' : ''}`
+    + ` · rows ${Array.isArray(publicRows) ? publicRows.length : 0}/${adapted.rows.length}`
+    + ` · dropped hidden ${adapted.hidden} filtered ${adapted.filtered}`
+    + (first && first !== d.first ? ` · first diff ${first}${d.summary ? ` · field diffs ${d.summary}` : ''}` : diffLabel(d))
+    + ` · ${metaLabel(source.meta)}${readSecs(source, bundleMs)}`;
+}
+
+export type CoreShadowId = 'dashboard' | 'vouchers' | 'cashbook-NS' | 'cashbook-PF' | 'cashbook-FC' | 'cashbook-SEC' | 'cashbook-SC' | 'cashbook-AA';
+const CORE_IDS: CoreShadowId[] = ['dashboard', 'vouchers', 'cashbook-NS', 'cashbook-PF', 'cashbook-FC', 'cashbook-SEC', 'cashbook-SC', 'cashbook-AA'];
+const coreSnapshots: Partial<Record<CoreShadowId, unknown>> = {};
+let coreShadowStarted = false;
+// Called by the public fetches with exactly what they consumed. Until the
+// check starts the latest snapshot wins, so a source that failed one cycle
+// simply joins on a later cycle; after it starts, stashes are ignored.
+export function stashCoreSnapshot(id: CoreShadowId, data: unknown): void {
+  if (coreShadowStarted) return;
+  coreSnapshots[id] = JSON.parse(JSON.stringify(data));
+  void runCoreShadow();
+}
+async function runCoreShadow(): Promise<void> {
+  if (coreShadowStarted || !CORE_IDS.every((id) => coreSnapshots[id] !== undefined)) return;
+  const pin = getSessionPin();
+  if (!pin) return; // no session PIN = no call; a later stash may still run it
+  coreShadowStarted = true;
+  const guest = isGuestSession();
+  for (const id of CORE_IDS) recordDataDetail(id, 'private shadow checking…');
+  const started = Date.now();
+  const controller = new AbortController();
+  // Eight sources across several workbooks; the backend's own budget is
+  // 100 s checked before each source, so one slow source can overrun it.
+  const timer = setTimeout(() => controller.abort(), 180000);
+  try {
+    const { json } = await appsScriptPost('readSources', { sources: CORE_IDS, fresh: true }, { pin, signal: controller.signal });
+    if (getSessionPin() !== pin) return; // locked/relogged mid-check: never rewrite cleared health
+    const duration = Date.now() - started;
+    for (const id of CORE_IDS) {
+      const source = json?.sources?.[id];
+      recordDataDetail(id, json?.success && source?.ok
+        ? id === 'dashboard' ? compareDashboard(coreSnapshots[id] as DashboardSnapshot, source, duration)
+          : id === 'vouchers' ? compareVouchers(coreSnapshots[id], source, guest, duration)
+          : compareCashbook(id.slice('cashbook-'.length), coreSnapshots[id], source, duration)
+        : unavailableLabel(source, duration));
+    }
+  } catch {
+    if (getSessionPin() === pin) for (const id of CORE_IDS)
+      recordDataDetail(id, `private shadow ${controller.signal.aborted ? 'timed out' : 'unavailable'} · meta unknown${secs(Date.now() - started)}`);
+  } finally { clearTimeout(timer); }
+}
+
+// TFC: the real exported parser judges both feeds, so header mapping,
+// deduplication, defaults and every record field are consumed semantics,
+// not a replica. Record values (identities included) are compared in
+// memory only; the detail carries counts, field names and classes.
+const TFC_FIELDS = ['srNo', 'region', 'district', 'city', 'collegeId', 'collegeType', 'courseId',
+  'collegeName', 'courseName', 'courseType', 'challanId', 'cnic', 'name', 'rollOrCode',
+  'traineeName', 'guardianName', 'courseAbbreviation', 'paymentType', 'admissionTuitionRegFee',
+  'pupilFee25Percent', 'pupilFee75Percent', 'instituteSecurity', 'otherFee', 'totalAmount',
+  'headOfficeTotal', 'instituteTotal', 'expiryDate', 'accountNumber', 'challanCreatedBy',
+  'challanStatus', 'challanPaymentDate'] as const;
+export function compareTfc(publicData: unknown, source: any, bundleMs?: number): string {
+  if (!Array.isArray(source?.data) || !Array.isArray(source?.rowMeta) || source.rowMeta.length !== source.data.length)
+    return `private shadow metadata unavailable · ${metaLabel(source?.meta)}${readSecs(source, bundleMs)}`;
+  const meta: ShadowRowMeta[] = source.rowMeta;
+  const hidden = meta.filter((m) => m.hidden).length;
+  const filtered = meta.filter((m) => !m.hidden && m.filtered).length;
+  const pub: any[] = Array.isArray(publicData) ? publicData : [];
+  const a = parseGoogleSheetRawToTfcChallans(pub) as any[];
+  const b = parseGoogleSheetRawToTfcChallans(source.data) as any[];
+  const d = diffRecords(a, b, TFC_FIELDS);
+  // Reported, not gating: header shape (stray far columns widen the private
+  // grid) and whether differing date text still means the same instant —
+  // the current feed may serialise dates differently from sheet display.
+  const headA: any[] = Array.isArray(pub[0]) ? pub[0] : [], headB: any[] = Array.isArray(source.data[0]) ? source.data[0] : [];
+  let headerDiffs = 0;
+  for (let i = 0; i < Math.max(headA.length, headB.length); i++)
+    if (String(headA[i] ?? '') !== String(headB[i] ?? '')) headerDiffs++;
+  let dateDiffs = 0, sameInstant = 0;
+  for (let i = 0; i < Math.min(a.length, b.length); i++)
+    for (const f of ['expiryDate', 'challanPaymentDate']) if (a[i][f] !== b[i][f]) {
+      dateDiffs++;
+      const ta = new Date(a[i][f]).getTime(), tb = new Date(b[i][f]).getTime();
+      if (!isNaN(ta) && ta === tb) sameInstant++;
+    }
+  const identity = (rows: any[], f: string) => new Set(rows.map((r) => r[f]).filter(Boolean)).size;
+  return `private shadow ${d.first ? 'mismatch' : 'exact-consumed'} · records ${a.length}/${b.length}`
+    + ` · identity challan ${identity(a, 'challanId')}/${identity(b, 'challanId')} cnic ${identity(a, 'cnic')}/${identity(b, 'cnic')}`
+    + ` · rows ${pub.length}/${source.data.length} · hidden ${hidden} filtered ${filtered} (kept, as current feed)`
+    + ` · header width ${headA.length}/${headB.length} diffs ${headerDiffs}`
+    + (dateDiffs ? ` · date text diffs ${dateDiffs} (same instant ${sameInstant})` : '')
+    + diffLabel(d) + ` · ${metaLabel(source.meta)}${readSecs(source, bundleMs)}`;
+}
+let tfcShadowStarted = false;
+// Called after a successful public TFC load, un-awaited. Once per page
+// session (reload to retest), no retry loop; a load with no session PIN
+// makes no call and does not consume the one check.
+export async function shadowTfc(publicData: unknown): Promise<void> {
+  if (tfcShadowStarted) return;
+  const pin = getSessionPin();
+  if (!pin) return;
+  tfcShadowStarted = true;
+  const snapshot = JSON.parse(JSON.stringify(publicData));
+  recordDataDetail('tfc', 'private shadow checking…');
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120000);
+  try {
+    const { json } = await appsScriptPost('readSources', { sources: ['tfc'], fresh: true }, { pin, signal: controller.signal });
+    if (getSessionPin() !== pin) return; // locked/relogged mid-check: never rewrite cleared health
+    const source = json?.sources?.['tfc'], duration = Date.now() - started;
+    recordDataDetail('tfc', json?.success && source?.ok
+      ? compareTfc(snapshot, source, duration) : unavailableLabel(source, duration));
+  } catch {
+    if (getSessionPin() === pin)
+      recordDataDetail('tfc', `private shadow ${controller.signal.aborted ? 'timed out' : 'unavailable'} · meta unknown${secs(Date.now() - started)}`);
   } finally { clearTimeout(timer); }
 }

@@ -23,6 +23,7 @@ import { TfcCourseMultiSelect } from './TfcCourseMultiSelect';
 import { formatPKR, formatCNIC, formatPakistaniDate, downloadCSVContent, reportFaceLine } from '../lib/formatters';
 import { getDataHealth, hasCache, recordDataProblem, recordDataSuccess } from '../lib/dataHealth';
 import { DataHealthBanner } from './DataHealthPanel';
+import { shadowTfc } from '../lib/privateShadow';
 import { generateReceiptsRegisterPdf, generateHardCashBookPdf, generateDistributionOverviewPdf } from '../lib/tfcPdfGenerator';
 import {
   Building2,
@@ -256,6 +257,9 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
       if (parsedRecords.length > 0) {
         setChallans(parsedRecords);
         saveStoredTfcChallans(parsedRecords); recordDataSuccess('tfc', parsedRecords.length);
+        // Shadow proof only (this feed stays displayed): once per page
+        // session, un-awaited, Data Health detail only.
+        void shadowTfc(result.data);
         setBackendSyncStatus({
           lastSyncTime: new Date().toLocaleTimeString(),
           success: true,
