@@ -36,6 +36,10 @@ export function recordDataSuccess(id: string, rowCount: number | null = null) {
   const now = new Date().toISOString();
   update(id, { state: 'live', lastSuccessAt: now, lastAttemptAt: now, rowCount, message: 'Live' });
 }
+export function recordDataDetail(id: string, detail: string) {
+  const prev = getDataHealth().find((s) => s.id === id);
+  if (prev?.state === 'live') update(id, { message: `Live · ${detail}` });
+}
 export function recordDataProblem(id: string, opts: { hasCache?: boolean; seed?: boolean; rowCount?: number | null; error?: unknown } = {}) {
   const prev = getDataHealth().find((s) => s.id === id);
   const state: DataSourceState = opts.hasCache ? 'stale' : opts.seed ? 'seed' : 'failed';

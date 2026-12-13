@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { exportNsOwnWorkingExcel } from '../lib/excelExportEngine';
 import { dataHealthWarning, markDataSeed, recordDataProblem, recordDataSuccess } from '../lib/dataHealth';
+import { shadowNsOwn } from '../lib/privateShadow';
 import { DataHealthBanner } from './DataHealthPanel';
 import rawData from '../data/nsOwnReportData.json';
 
@@ -266,6 +267,7 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
       if (parsedRows.length > 10 && parsedRows.some((r) => r.length >= 10)) {
         setRows(parsedRows); recordDataSuccess('ns-own', parsedRows.length);
         setLastRefreshed(formatTimestamp(new Date()));
+        void shadowNsOwn(parsedRows);
       } else {
         // Short/invalid response: keep the seed rows and the clear seed warning.
         recordDataProblem('ns-own', { seed: true, error: 'Live sheet response was too short or invalid' });
