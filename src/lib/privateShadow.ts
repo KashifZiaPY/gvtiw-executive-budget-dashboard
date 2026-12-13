@@ -1,6 +1,7 @@
 import { appsScriptPost, getSessionPin, isGuestSession } from './appsScriptApi';
 import { parseGoogleSheetRawToTfcChallans } from '../data/tfcChallanData';
 import { recordDataDetail } from './dataHealth';
+import { EXACT_BANK_TO_KEY, isRealCheque } from './exceptionsTieOut';
 
 // Phase 6 shadow proof only: displayed data always remains the public feed.
 // v3 exact consumed-grid test: metadata only in the result — row numbers,
@@ -455,14 +456,37 @@ const VOUCHER_FIELDS = ['srNo', 'payeeName', 'ntnCnic', 'billNo', 'billDate', 'c
 // null (no cell/value, as gviz drops a text cell in a numeric column) or
 // empty (a cell whose consumed display/value is empty), when the transport
 // shows it. Private raw type is the transport type of cell.v.
-const CHEQUE_FIELDS: [string, number][] = [['chequeNoNet', 5], ['chequeNoPra', 11], ['chequeNoIncomeTax', 13]];
+// Refined 2026-12-14 (steps 1-2 of the interpretation brief only): the live
+// matrix was public null > private alnum/other, and the app's own writers use
+// DEBIT, which the first classes hid inside 'other'. Exact named tokens
+// (trimmed, case-insensitive, nothing fuzzier) now split out of other, and
+// each remaining private alnum/other cell is cross-tabbed, counts only, by
+// its own field's displayed amount sign, exact AA bank or not, the
+// Exceptions engine's own isRealCheque verdict and shape. Amount/bank come
+// from the displayed public record (a differing amount/bank is already its
+// own field diff); 'non-AA' includes any bank name outside the exact list.
+// Still no exception accepted: named, alnum and other all stay mismatches,
+// and no value, length, hash, row id or figure is stored or shown.
+const CHEQUE_FIELDS: [string, number, string][] = [['chequeNoNet', 5, 'chequeAmountNet'],
+  ['chequeNoPra', 11, 'praAmount'], ['chequeNoIncomeTax', 13, 'incomeTaxAmount']];
+const NAMED_CHEQUE_TOKENS = ['DEBIT', 'AAA', 'N/A', 'NA', 'NONE', 'NIL', 'BC'];
 function chequeClass(v: string): string {
   if (!v) return 'blank';
-  if (v.toUpperCase() === 'DIRECT DEBIT') return 'DIRECT_DEBIT';
+  const upper = v.toUpperCase();
+  if (upper === 'DIRECT DEBIT') return 'DIRECT_DEBIT';
+  if (NAMED_CHEQUE_TOKENS.includes(upper)) return upper;
   if (v === '0') return 'zero';
   if (/^[-–—]+$/.test(v)) return 'dash';
   if (/^\d+$/.test(v)) return 'digits';
   return /[A-Za-z]/.test(v) && /\d/.test(v) ? 'alnum' : 'other';
+}
+// Shape of a remaining alnum/other cell only (ASCII letters/digits, as the
+// classes above): punctuation here means any other character, spaces aside.
+function chequeShape(v: string): string {
+  const letter = /[A-Za-z]/.test(v), digit = /\d/.test(v);
+  if (letter && digit) return 'letter-digit';
+  if (letter) return /^[A-Za-z\s]+$/.test(v) ? 'letters-only' : 'letters+punct';
+  return digit ? 'digits+punct' : 'symbols';
 }
 function publicChequeClass(cell: any, consumed: string): string {
   if (consumed) return chequeClass(consumed);
@@ -476,21 +500,31 @@ function rawCellType(cell: any): string {
 }
 function chequeDiagnostic(a: any[], b: any[], aCells: { c: any[] }[], bCells: { c: any[] }[]): string {
   const parts: string[] = [];
-  for (const [field, idx] of CHEQUE_FIELDS) {
+  for (const [field, idx, amountField] of CHEQUE_FIELDS) {
     const matrix = new Map<string, { n: number; raw: Map<string, number> }>();
+    const refined = new Map<string, number>();
     for (let i = 0; i < Math.min(a.length, b.length); i++) {
       if (a[i][field] === b[i][field]) continue; // paired diffs only, as diffRecords counts them
-      const key = `${publicChequeClass(aCells[i]?.c[idx], a[i][field])}>${chequeClass(b[i][field])}`;
+      const priv = chequeClass(b[i][field]);
+      const key = `${publicChequeClass(aCells[i]?.c[idx], a[i][field])}>${priv}`;
       const entry = matrix.get(key) || { n: 0, raw: new Map<string, number>() };
       entry.n++;
       const t = rawCellType(bCells[i]?.c[idx]);
       entry.raw.set(t, (entry.raw.get(t) || 0) + 1);
       matrix.set(key, entry);
+      if (priv === 'alnum' || priv === 'other') {
+        const amount = Number(a[i][amountField]) || 0;
+        const cell = `${priv} ${amount > 0 ? 'amt+' : amount < 0 ? 'amt-' : 'amt0'}`
+          + ` ${EXACT_BANK_TO_KEY[(a[i].bankAccount || '').trim()] === 'AA' ? 'AA' : 'non-AA'}`
+          + ` ex-real ${isRealCheque(b[i][field]) ? 'yes' : 'no'} ${chequeShape(b[i][field])}`;
+        refined.set(cell, (refined.get(cell) || 0) + 1);
+      }
     }
     if (matrix.size) parts.push(`${field}: ` + [...matrix.keys()].sort().map((k) => {
       const e = matrix.get(k)!;
       return `${k} ${e.n} (raw ${[...e.raw.keys()].sort().map((t) => `${t} ${e.raw.get(t)}`).join(', ')})`;
-    }).join(', '));
+    }).join(', ')
+      + (refined.size ? ` | refined ${[...refined.keys()].sort().map((k) => `${k} ${refined.get(k)}`).join(', ')}` : ''));
   }
   return parts.length ? ` · cheque diag (public>private) ${parts.join('; ')}` : '';
 }
