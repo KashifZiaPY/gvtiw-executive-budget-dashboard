@@ -35,7 +35,7 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.4);
+  background: rgba(11, 122, 75, 0.08);
   border-radius: 9999px;
 }
 
@@ -75,7 +75,7 @@
 }
 
 .table-scrollbar-always-visible::-webkit-scrollbar-thumb:hover {
-  background: #3B82F6;
+  background: #12a06a;
 }
 
 /* Dedicated, always-visible horizontal scrollbar for Navigation Tab Bars */
@@ -83,7 +83,7 @@
   overflow-x: auto !important;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: thin;
-  scrollbar-color: #3b82f6 rgba(148, 163, 184, 0.25);
+  scrollbar-color: #0b7a4b rgba(148, 163, 184, 0.25);
 }
 
 .nav-tab-scrollbar::-webkit-scrollbar {
@@ -102,7 +102,7 @@
 }
 
 .nav-tab-scrollbar::-webkit-scrollbar-thumb {
-  background: #3b82f6;
+  background: #0b7a4b;
   border-radius: 9999px;
   border: 1.5px solid rgba(255, 255, 255, 0.3);
 }
@@ -116,7 +116,7 @@
 .voucher-left-scroll-container {
   direction: ltr;
   scrollbar-width: thin;
-  scrollbar-color: #3B82F6 rgba(15, 23, 42, 0.15);
+  scrollbar-color: #0b7a4b rgba(15, 23, 42, 0.15);
 }
 
 .voucher-scroll-container::-webkit-scrollbar,
@@ -135,7 +135,7 @@
 
 .voucher-scroll-container::-webkit-scrollbar-thumb,
 .voucher-left-scroll-container::-webkit-scrollbar-thumb {
-  background: #3B82F6;
+  background: #0b7a4b;
   border-radius: 6px;
   border: 2px solid rgba(255, 255, 255, 0.2);
 }
@@ -524,7 +524,7 @@
 .sb-shell {
   --sb-text: #1f2937;
   --sb-text-dim: #6b7280;
-  --sb-label: #2a2a8c;
+  --sb-label: #39705a;
   --sb-tile-bg: #e7f4ec;
   --sb-tile-border: #cfe7d8;
   --sb-tile-icon: #0b7a4b;
@@ -541,7 +541,7 @@
 .sb-shell.sb-dark {
   --sb-text: #e9f1ec;
   --sb-text-dim: #93a398;
-  --sb-label: #9aa8f5;
+  --sb-label: #7de3a8;
   --sb-tile-bg: rgba(255, 255, 255, 0.06);
   --sb-tile-border: rgba(255, 255, 255, 0.1);
   --sb-tile-icon: #4ade9e;
@@ -1174,4 +1174,54 @@
   .gate-qrcaption { display: none; }
   .gate-hubstrip { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
   .gate-footer { gap: 4px; padding-bottom: 8px; }
+}
+
+/* ------------------------------------------------------------------ */
+/* ENTERPRISE DISPLAY POLISH (2026-12-13) — presentation only.        */
+/* New rules are screen-scoped; print styles and exports untouched.  */
+/* Builds on the existing sidebar/header theme; no layout, labels,    */
+/* navigation order, data or logic change.                            */
+/* ------------------------------------------------------------------ */
+@media screen {
+  /* Menu: gold keyline makes the active module unmistakable at a glance */
+  .sb-active-pill {
+    box-shadow: inset 3px 0 0 #f5b700, 0 6px 18px rgba(11, 122, 75, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  }
+  .sb-active-amber {
+    box-shadow: inset 3px 0 0 #ffffff, 0 6px 18px rgba(180, 100, 10, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  }
+  .sb-idle:hover, .sb-group-btn:hover { border-color: #cfe7d8; }
+  .sb-shell.sb-dark .sb-idle:hover, .sb-shell.sb-dark .sb-group-btn:hover { border-color: rgba(125, 227, 168, 0.22); }
+  .sb-section-label { transition: color 0.15s ease, opacity 0.15s ease; }
+
+  /* Keyboard users always see where they are */
+  button:focus-visible, a:focus-visible, input:focus-visible,
+  select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid #12a06a;
+    outline-offset: 2px;
+  }
+
+  /* Consistent control feel without touching any component */
+  button:not(:disabled) { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  input, select, textarea { transition: border-color 0.15s ease, box-shadow 0.15s ease; }
+
+  /* Tables: aligned figures and a quiet row guide for long registers.
+     The tint is an overlay, so status/total row colours stay intact. */
+  table { font-variant-numeric: tabular-nums; }
+  tbody tr > td { transition: background-color 0.12s ease; }
+  tbody tr:hover > td {
+    background-image: linear-gradient(rgba(11, 122, 75, 0.05), rgba(11, 122, 75, 0.05));
+  }
+
+  main h1, main h2, main h3 { text-wrap: balance; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

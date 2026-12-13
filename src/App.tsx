@@ -444,7 +444,7 @@ export default function App() {
   return (
     <div
       className={`min-h-screen flex transition-colors duration-200 ${
-        darkMode ? 'bg-[#03091E] text-slate-100' : 'bg-slate-100 text-slate-900'
+        darkMode ? 'bg-[#07130e] text-slate-100' : 'bg-[#edf3ef] text-slate-900'
       }`}
     >
       {/* ------------------------------------------------------------- */}
@@ -610,7 +610,7 @@ export default function App() {
       {/* ------------------------------------------------------------- */}
       <footer
         className={`mt-auto py-4 px-6 border-t text-center text-xs font-sans ${
-          darkMode ? 'bg-[#020617] border-slate-800 text-slate-400' : 'bg-slate-50 border-slate-200 text-slate-500'
+          darkMode ? 'bg-[#0a1712] border-emerald-900/40 text-slate-400' : 'bg-[#f1f8f4] border-[#dce8e1] text-slate-500'
         }`}
       >
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
