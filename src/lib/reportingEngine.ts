@@ -194,6 +194,26 @@ export function normalizeHeadString(str?: string): string {
 }
 
 /**
+ * Exact Placement-head test. Placement means a PLACEMENT- prefix, a complete
+ * "-P" code token (A03202-P / A03807-P), or a known initial-style Placement
+ * code (A03807P etc.) at the start. Never a loose includes('-P'): that also
+ * matches A03907-PUBLICITY, A03201-POSTAGE, A03807-POL and A03902-PRINTING,
+ * which silently dropped those NS vouchers/receipts from Head Expenditure.
+ */
+export function isPlacementHeadString(head?: string): boolean {
+  const h = (head || '')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\s*-\s*/g, '-')
+    .trim()
+    .toUpperCase();
+  return (
+    h.startsWith('PLACEMENT-') ||
+    /^[A-Z][A-Z0-9]*-P(?:-|$|\s)/.test(h) ||
+    /^(?:A03918P|A03903P|A03202P|A03807P)(?:-|$|\s)/.test(h)
+  );
+}
+
+/**
  * Extract leading alphanumeric code (e.g. "A00000NTTM" or "A03302-AA")
  */
 export function extractHeadCode(str?: string): string {
@@ -1015,9 +1035,7 @@ export function generateHeadExpenditureStatementData(
         vHeadUpper.includes('-AAA') ||
         vHeadUpper.endsWith('AAA');
 
-      const isVoucherPlacement =
-        vHeadUpper.includes('-P') ||
-        vHeadUpper.startsWith('PLACEMENT');
+      const isVoucherPlacement = isPlacementHeadString(vHeadUpper);
 
       const isVoucherNS =
         !isVoucherAAA &&
@@ -1108,8 +1126,7 @@ export function generateHeadExpenditureStatementData(
         rVNoUpper.startsWith('AA-');
 
       const isReceiptPlacement =
-        rHeadUpper.includes('-P') ||
-        rHeadUpper.startsWith('PLACEMENT') ||
+        isPlacementHeadString(rHeadUpper) ||
         rPartUpper.includes('PLACEMENT');
 
       const isReceiptNS =
