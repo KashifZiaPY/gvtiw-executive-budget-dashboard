@@ -400,10 +400,10 @@ function voucherGetNum(c: any[], idx: number): number {
   const num = parseFloat(c[idx].v);
   return isNaN(num) ? 0 : num;
 }
-// Every consumed voucher field (A:W), sheet order, before the local deleted
-// filter and sort — those apply identically to either feed.
-export function consumedVoucherRows(rows: unknown) {
-  const out: any[] = [];
+// The parser's own row selection, kept with the raw cells so the cheque
+// diagnostic below can class the very cells the records were consumed from.
+function consumedVoucherCells(rows: unknown): { c: any[]; srNum: number }[] {
+  const out: { c: any[]; srNum: number }[] = [];
   if (!Array.isArray(rows)) return out;
   for (const r of rows as any[]) {
     const c = r?.c || [];
@@ -412,6 +412,15 @@ export function consumedVoucherRows(rows: unknown) {
     if (!sr) continue;
     const srNum = parseInt(sr, 10);
     if (isNaN(srNum) || srNum <= 0) continue;
+    out.push({ c, srNum });
+  }
+  return out;
+}
+// Every consumed voucher field (A:W), sheet order, before the local deleted
+// filter and sort — those apply identically to either feed.
+export function consumedVoucherRows(rows: unknown) {
+  const out: any[] = [];
+  for (const { c, srNum } of consumedVoucherCells(rows)) {
     out.push({
       srNo: srNum, payeeName: voucherGetVal(c, 1).trim(), ntnCnic: voucherGetVal(c, 2).trim(),
       billNo: voucherGetVal(c, 3).trim(), billDate: voucherGetVal(c, 4).trim(),
@@ -432,6 +441,59 @@ const VOUCHER_FIELDS = ['srNo', 'payeeName', 'ntnCnic', 'billNo', 'billDate', 'c
   'chequeAmountNet', 'accountHead', 'gstAmount', 'praAmount', 'chequeNoPra', 'incomeTaxAmount',
   'chequeNoIncomeTax', 'billAmountGross', 'description', 'entryStatus', 'timestamp', 'bankAccount',
   'billAmtExclTax', 'praTaxOnBill', 'voucherNo', 'preEntryBalance'] as const;
+
+// Shadow-only cheque diagnostic (2026-12-14): the live mismatch is confined
+// to the three mixed cheque columns, but a first-diff class cannot prove
+// what every differing cell is. This only ENRICHES a mismatch detail — the
+// verdict, gates and displayed data are untouched, no exception is accepted
+// here, and digits/alphanumeric/other stay mismatches for Kashif's decision.
+// Counts and classes only: no cheque values, lengths or hashes are stored.
+// Classes follow the app's own rules (paymentEvidence isRealChequeNo):
+// DIRECT_DEBIT is the exact trimmed upper-case placeholder and zero is the
+// exact '0', so '00', a decimal zero or a spacing variant can never hide in
+// a placeholder class. Direction is public>private; a blank public cell is
+// null (no cell/value, as gviz drops a text cell in a numeric column) or
+// empty (a cell whose consumed display/value is empty), when the transport
+// shows it. Private raw type is the transport type of cell.v.
+const CHEQUE_FIELDS: [string, number][] = [['chequeNoNet', 5], ['chequeNoPra', 11], ['chequeNoIncomeTax', 13]];
+function chequeClass(v: string): string {
+  if (!v) return 'blank';
+  if (v.toUpperCase() === 'DIRECT DEBIT') return 'DIRECT_DEBIT';
+  if (v === '0') return 'zero';
+  if (/^[-–—]+$/.test(v)) return 'dash';
+  if (/^\d+$/.test(v)) return 'digits';
+  return /[A-Za-z]/.test(v) && /\d/.test(v) ? 'alnum' : 'other';
+}
+function publicChequeClass(cell: any, consumed: string): string {
+  if (consumed) return chequeClass(consumed);
+  if (cell === null || cell === undefined) return 'null';
+  if (cell.f !== null && cell.f !== undefined) return 'empty'; // display present but empty
+  return cell.v === null || cell.v === undefined ? 'null' : 'empty';
+}
+function rawCellType(cell: any): string {
+  if (cell === null || cell === undefined || cell.v === null || cell.v === undefined) return 'null';
+  return ['number', 'string', 'boolean'].includes(typeof cell.v) ? typeof cell.v : 'other';
+}
+function chequeDiagnostic(a: any[], b: any[], aCells: { c: any[] }[], bCells: { c: any[] }[]): string {
+  const parts: string[] = [];
+  for (const [field, idx] of CHEQUE_FIELDS) {
+    const matrix = new Map<string, { n: number; raw: Map<string, number> }>();
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      if (a[i][field] === b[i][field]) continue; // paired diffs only, as diffRecords counts them
+      const key = `${publicChequeClass(aCells[i]?.c[idx], a[i][field])}>${chequeClass(b[i][field])}`;
+      const entry = matrix.get(key) || { n: 0, raw: new Map<string, number>() };
+      entry.n++;
+      const t = rawCellType(bCells[i]?.c[idx]);
+      entry.raw.set(t, (entry.raw.get(t) || 0) + 1);
+      matrix.set(key, entry);
+    }
+    if (matrix.size) parts.push(`${field}: ` + [...matrix.keys()].sort().map((k) => {
+      const e = matrix.get(k)!;
+      return `${k} ${e.n} (raw ${[...e.raw.keys()].sort().map((t) => `${t} ${e.raw.get(t)}`).join(', ')})`;
+    }).join(', '));
+  }
+  return parts.length ? ` · cheque diag (public>private) ${parts.join('; ')}` : '';
+}
 export function compareVouchers(publicRows: unknown, source: any, guest: boolean, bundleMs?: number): string {
   const adapted = adaptedVisible(source);
   if (!adapted) return `private shadow metadata unavailable · ${metaLabel(source?.meta)}${readSecs(source, bundleMs)}`;
@@ -450,6 +512,7 @@ export function compareVouchers(publicRows: unknown, source: any, guest: boolean
     + ` · dropped hidden ${adapted.hidden} filtered ${adapted.filtered}`
     + (guest ? ` · guest column C blank ${privateBlankC}/${source.rows.length}` : '')
     + (first && !d.first ? ` · first diff ${first}` : diffLabel(d))
+    + chequeDiagnostic(a, b, consumedVoucherCells(publicRows), consumedVoucherCells(adapted.rows))
     + ` · ${metaLabel(source.meta)}${readSecs(source, bundleMs)}`;
 }
 
@@ -542,6 +605,45 @@ export function privateCashbookOpening(source: any): number | null {
   return openingLabelSearch(source.rows.filter((_: unknown, j: number) =>
     source.rowMeta[j]?.row > 1 && !source.rowMeta[j]?.hidden && !source.rowMeta[j]?.filtered).slice(0, 5));
 }
+
+// Shadow-only K3 diagnostic (2026-12-14), shown only when K3 differs, for
+// any CashBook: raw/display classes of the public rows[1] K cell and the
+// private sheet-row-3 K cell, which path each opening took (primary cell,
+// label search, or none) and whether the opening-balance label is present
+// in that feed's search window at all. Classes only — blank/dash/zero/
+// number/text, plus display absent when the transport sent no display text;
+// no figure is stored. The verdict and gates are untouched: a dash/zero
+// here is evidence for a later honest gate, never accepted in this build.
+// Windows and cell rules mirror public/privateCashbookOpening exactly.
+function k3ValueClass(v: unknown): string {
+  if (v === null || v === undefined) return 'blank';
+  if (typeof v === 'number') return isNaN(v) ? 'text' : v === 0 ? 'zero' : 'number';
+  if (typeof v !== 'string') return 'text';
+  const t = v.trim();
+  if (!t) return 'blank';
+  if (/^[-–—]+$/.test(t)) return 'dash';
+  // Strict parser-readable numeric text only (the K3 rules strip commas,
+  // nothing else); parentheses or a parseFloat prefix with letters stay text.
+  if (!/^(-?[\d,]+(\.\d+)?|-?\.\d+)$/.test(t) || !/\d/.test(t)) return 'text';
+  return parserParseNumber(t) === 0 ? 'zero' : 'number';
+}
+const k3CellDiag = (cell: any) =>
+  `raw ${k3ValueClass(cell?.v)} disp ${cell?.f === undefined ? 'absent' : k3ValueClass(cell.f)}`;
+const openingLabelFound = (rows: any[]) => rows.some((r) =>
+  String(r?.c?.[9]?.v || r?.c?.[9]?.f || '').toLowerCase().includes('opening balance'));
+function k3Diagnostic(publicRows: unknown, source: any): string {
+  const pub: any[] = Array.isArray(publicRows) ? publicRows : [];
+  const pubCell = pub.length > 1 && pub[1]?.c?.length > 10 ? pub[1].c[10] : undefined;
+  const pubWindow = pub.slice(0, 5);
+  const i = Array.isArray(source?.rowMeta) ? source.rowMeta.findIndex((m: ShadowRowMeta) => m?.row === 3) : -1;
+  const privCell = i >= 0 && source.rows?.[i]?.c?.length > 10 ? source.rows[i].c[10] : undefined;
+  const privWindow = Array.isArray(source?.rows) ? source.rows.filter((_: unknown, j: number) =>
+    source.rowMeta[j]?.row > 1 && !source.rowMeta[j]?.hidden && !source.rowMeta[j]?.filtered).slice(0, 5) : [];
+  const path = (cell: any, window: any[]) => k3CellValue(cell) !== null ? 'primary'
+    : openingLabelSearch(window) !== null ? 'label' : 'none';
+  return ` · K3 diag pub ${k3CellDiag(pubCell)} path ${path(pubCell, pubWindow)} label ${openingLabelFound(pubWindow) ? 'yes' : 'no'}`
+    + `; priv ${k3CellDiag(privCell)} path ${path(privCell, privWindow)} label ${openingLabelFound(privWindow) ? 'yes' : 'no'}`;
+}
 const RECEIPT_FIELDS = ['id', 'date', 'month', 'particulars', 'paidToBy', 'head', 'chq', 'amount'] as const;
 export function compareCashbook(key: string, publicRows: unknown, source: any, bundleMs?: number): string {
   const adapted = adaptedVisible(source);
@@ -557,6 +659,7 @@ export function compareCashbook(key: string, publicRows: unknown, source: any, b
     + ` · rows ${Array.isArray(publicRows) ? publicRows.length : 0}/${adapted.rows.length}`
     + ` · dropped hidden ${adapted.hidden} filtered ${adapted.filtered}`
     + (first && first !== d.first ? ` · first diff ${first}${d.summary ? ` · field diffs ${d.summary}` : ''}` : diffLabel(d))
+    + (k3Ok ? '' : k3Diagnostic(publicRows, source))
     + ` · ${metaLabel(source.meta)}${readSecs(source, bundleMs)}`;
 }
 
