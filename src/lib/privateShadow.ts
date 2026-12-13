@@ -465,8 +465,8 @@ const VOUCHER_FIELDS = ['srNo', 'payeeName', 'ntnCnic', 'billNo', 'billDate', 'c
 // Exceptions engine's own isRealCheque verdict and shape. Amount/bank come
 // from the displayed public record (a differing amount/bank is already its
 // own field diff); 'non-AA' includes any bank name outside the exact list.
-// Still no exception accepted: named, alnum and other all stay mismatches,
-// and no value, length, hash, row id or figure is stored or shown.
+// No value, length, hash, row id or figure is stored or shown. ex-real is
+// the shared bank-aware predicate, so exact-AA text is never ex-real.
 const CHEQUE_FIELDS: [string, number, string][] = [['chequeNoNet', 5, 'chequeAmountNet'],
   ['chequeNoPra', 11, 'praAmount'], ['chequeNoIncomeTax', 13, 'incomeTaxAmount']];
 const NAMED_CHEQUE_TOKENS = ['DEBIT', 'AAA', 'N/A', 'NA', 'NONE', 'NIL', 'BC'];
@@ -516,7 +516,7 @@ function chequeDiagnostic(a: any[], b: any[], aCells: { c: any[] }[], bCells: { 
         const amount = Number(a[i][amountField]) || 0;
         const cell = `${priv} ${amount > 0 ? 'amt+' : amount < 0 ? 'amt-' : 'amt0'}`
           + ` ${EXACT_BANK_TO_KEY[(a[i].bankAccount || '').trim()] === 'AA' ? 'AA' : 'non-AA'}`
-          + ` ex-real ${isRealCheque(b[i][field]) ? 'yes' : 'no'} ${chequeShape(b[i][field])}`;
+          + ` ex-real ${isRealCheque(b[i][field], a[i].bankAccount) ? 'yes' : 'no'} ${chequeShape(b[i][field])}`;
         refined.set(cell, (refined.get(cell) || 0) + 1);
       }
     }
@@ -527,6 +527,30 @@ function chequeDiagnostic(a: any[], b: any[], aCells: { c: any[] }[], bCells: { 
       + (refined.size ? ` | refined ${[...refined.keys()].sort().map((k) => `${k} ${refined.get(k)}`).join(', ')}` : ''));
   }
   return parts.length ? ` · cheque diag (public>private) ${parts.join('; ')}` : '';
+}
+// Labelled narrow exception (2026-12-14, Kashif's domain ruling): gviz
+// drops text cells in the mixed cheque columns, so the private feed can
+// restore cheque text the public feed never showed. Accepted ONLY as
+// 'exact-with-gviz-cheque-text-loss' when rows are paired (same count),
+// every non-cheque compared field is exact, and EVERY cheque difference
+// is public null > private non-empty raw string. Any reverse,
+// both-present, empty-vs-text, numeric/private-non-string or figure
+// difference stays a mismatch. Counts/classes stay in the detail; the
+// public feed is still the one displayed, and this is not a cutover.
+function gvizChequeTextLossOnly(a: any[], b: any[], aCells: { c: any[] }[], bCells: { c: any[] }[],
+  fields: readonly string[], counts: Record<string, number>): boolean {
+  if (a.length !== b.length) return false;
+  const chequeFields = CHEQUE_FIELDS.map(([f]) => f);
+  if (fields.some((f) => !chequeFields.includes(f) && counts[f])) return false;
+  let diffs = 0;
+  for (const [field, idx] of CHEQUE_FIELDS) for (let i = 0; i < a.length; i++) {
+    if (a[i][field] === b[i][field]) continue;
+    diffs++;
+    const privRaw = bCells[i]?.c[idx]?.v;
+    if (publicChequeClass(aCells[i]?.c[idx], a[i][field]) !== 'null'
+      || typeof privRaw !== 'string' || !privRaw.trim()) return false;
+  }
+  return diffs > 0;
 }
 export function compareVouchers(publicRows: unknown, source: any, guest: boolean, bundleMs?: number): string {
   const adapted = adaptedVisible(source);
@@ -541,12 +565,14 @@ export function compareVouchers(publicRows: unknown, source: any, guest: boolean
   const privateBlankC = (source.rows as any[]).filter((r) => voucherGetVal(r?.c || [], 2).trim() === '').length;
   const guestOk = !guest || privateBlankC === source.rows.length;
   const first = d.first || (guestOk ? '' : 'guest column C not blank');
-  return `private shadow ${first ? 'mismatch' : 'exact-consumed'} · vouchers ${a.length}/${b.length}`
+  const aCells = consumedVoucherCells(publicRows), bCells = consumedVoucherCells(adapted.rows);
+  const textLoss = !!d.first && guestOk && gvizChequeTextLossOnly(a, b, aCells, bCells, fields, d.counts);
+  return `private shadow ${textLoss ? 'exact-with-gviz-cheque-text-loss' : first ? 'mismatch' : 'exact-consumed'} · vouchers ${a.length}/${b.length}`
     + ` · rows ${Array.isArray(publicRows) ? publicRows.length : 0}/${adapted.rows.length}`
     + ` · dropped hidden ${adapted.hidden} filtered ${adapted.filtered}`
     + (guest ? ` · guest column C blank ${privateBlankC}/${source.rows.length}` : '')
     + (first && !d.first ? ` · first diff ${first}` : diffLabel(d))
-    + chequeDiagnostic(a, b, consumedVoucherCells(publicRows), consumedVoucherCells(adapted.rows))
+    + chequeDiagnostic(a, b, aCells, bCells)
     + ` · ${metaLabel(source.meta)}${readSecs(source, bundleMs)}`;
 }
 
@@ -665,7 +691,7 @@ const k3CellDiag = (cell: any) =>
   `raw ${k3ValueClass(cell?.v)} disp ${cell?.f === undefined ? 'absent' : k3ValueClass(cell.f)}`;
 const openingLabelFound = (rows: any[]) => rows.some((r) =>
   String(r?.c?.[9]?.v || r?.c?.[9]?.f || '').toLowerCase().includes('opening balance'));
-function k3Diagnostic(publicRows: unknown, source: any): string {
+function k3Facts(publicRows: unknown, source: any) {
   const pub: any[] = Array.isArray(publicRows) ? publicRows : [];
   const pubCell = pub.length > 1 && pub[1]?.c?.length > 10 ? pub[1].c[10] : undefined;
   const pubWindow = pub.slice(0, 5);
@@ -675,8 +701,27 @@ function k3Diagnostic(publicRows: unknown, source: any): string {
     source.rowMeta[j]?.row > 1 && !source.rowMeta[j]?.hidden && !source.rowMeta[j]?.filtered).slice(0, 5) : [];
   const path = (cell: any, window: any[]) => k3CellValue(cell) !== null ? 'primary'
     : openingLabelSearch(window) !== null ? 'label' : 'none';
-  return ` · K3 diag pub ${k3CellDiag(pubCell)} path ${path(pubCell, pubWindow)} label ${openingLabelFound(pubWindow) ? 'yes' : 'no'}`
-    + `; priv ${k3CellDiag(privCell)} path ${path(privCell, privWindow)} label ${openingLabelFound(privWindow) ? 'yes' : 'no'}`;
+  return { pubCell, privCell, pubPath: path(pubCell, pubWindow), privPath: path(privCell, privWindow),
+    pubLabel: openingLabelFound(pubWindow), privLabel: openingLabelFound(privWindow) };
+}
+function k3Diagnostic(publicRows: unknown, source: any): string {
+  const k = k3Facts(publicRows, source);
+  return ` · K3 diag pub ${k3CellDiag(k.pubCell)} path ${k.pubPath} label ${k.pubLabel ? 'yes' : 'no'}`
+    + `; priv ${k3CellDiag(k.privCell)} path ${k.privPath} label ${k.privLabel ? 'yes' : 'no'}`;
+}
+// Labelled narrow exception (2026-12-14): the AAA opening is an
+// accounting-formatted zero. Accepted ONLY for AA, receipts exact, public
+// opening null with a raw dash cell and path none, AND the private primary
+// sheet-row-3 cell a numeric raw zero displayed as a dash with the opening
+// label present. Never a dash generally, never nonzero, never another
+// CashBook; the diag classes stay in the detail.
+function aaaK3AccountingZero(key: string, receiptsExact: boolean, openA: number | null,
+  publicRows: unknown, source: any): boolean {
+  if (key !== 'AA' || !receiptsExact || openA !== null) return false;
+  const k = k3Facts(publicRows, source);
+  return k3ValueClass(k.pubCell?.v) === 'dash' && k.pubPath === 'none'
+    && k.privPath === 'primary' && typeof k.privCell?.v === 'number' && k.privCell.v === 0
+    && k3ValueClass(k.privCell?.f) === 'dash' && k.privLabel;
 }
 const RECEIPT_FIELDS = ['id', 'date', 'month', 'particulars', 'paidToBy', 'head', 'chq', 'amount'] as const;
 export function compareCashbook(key: string, publicRows: unknown, source: any, bundleMs?: number): string {
@@ -687,9 +732,10 @@ export function compareCashbook(key: string, publicRows: unknown, source: any, b
   const openA = publicCashbookOpening(publicRows), openB = privateCashbookOpening(source);
   const k3Ok = openA === openB;
   const k3Meta = (source.rowMeta as ShadowRowMeta[]).find((m) => m?.row === 3);
-  const first = !k3Ok ? `K3 opening ${valueClass(openA)}/${valueClass(openB)}` : d.first;
-  return `private shadow ${first ? 'mismatch' : 'exact-consumed'} · receipts ${a.length}/${b.length}`
-    + ` · K3 ${k3Ok ? 'exact' : 'differs'}${k3Meta?.hidden || k3Meta?.filtered ? ' (sheet row 3 hidden/filtered)' : ''}`
+  const accountingZero = !k3Ok && aaaK3AccountingZero(key, !d.first, openA, publicRows, source);
+  const first = accountingZero ? '' : !k3Ok ? `K3 opening ${valueClass(openA)}/${valueClass(openB)}` : d.first;
+  return `private shadow ${accountingZero ? 'exact-with-aaa-k3-accounting-zero' : first ? 'mismatch' : 'exact-consumed'} · receipts ${a.length}/${b.length}`
+    + ` · K3 ${k3Ok ? 'exact' : accountingZero ? 'accounting-zero' : 'differs'}${k3Meta?.hidden || k3Meta?.filtered ? ' (sheet row 3 hidden/filtered)' : ''}`
     + ` · rows ${Array.isArray(publicRows) ? publicRows.length : 0}/${adapted.rows.length}`
     + ` · dropped hidden ${adapted.hidden} filtered ${adapted.filtered}`
     + (first && first !== d.first ? ` · first diff ${first}${d.summary ? ` · field diffs ${d.summary}` : ''}` : diffLabel(d))

@@ -29,11 +29,25 @@ const TOL = 1;
 const rs = (n: number) => `Rs. ${Math.round(n).toLocaleString('en-US')}`;
 const num = (n?: number) => (typeof n === 'number' && isFinite(n) ? n : 0);
 
-/** A real cheque number has at least 4 digits. This excludes blank, 0,
- *  DIRECT DEBIT and the AAA placeholder, which repeat by design. */
-export function isRealCheque(raw?: string): boolean {
+/** Exact AAA bank only (trim, then the exact list — never fuzzy matching). */
+export function isExactAaaBank(bankAccount?: string | null): boolean {
+  return EXACT_BANK_TO_KEY[(bankAccount || '').trim()] === 'AA';
+}
+
+/** The one shared real-cheque predicate (Payment Evidence, PAF cheque
+ *  labels, Exceptions, shadow diagnostic). AAA payments are made by the
+ *  Director Office with its own cheque numbers; the institute only makes
+ *  the voucher/bill and the cheque field holds random undesigned text, so
+ *  exact-AA cheque text is NEVER a real cheque here, whatever its digits
+ *  or format (the text itself stays untouched in data, matrix, search and
+ *  exports). Every other account has real cheque numbers: at least 4
+ *  digits, named placeholders excluded. Digits with punctuation, leading
+ *  zeros, spaces/hyphens and alphanumeric forms with >= 4 digits stay
+ *  real, exactly as the Exceptions rule always allowed. */
+export function isRealCheque(raw?: string | null, bankAccount?: string | null): boolean {
+  if (isExactAaaBank(bankAccount)) return false;
   const s = (raw || '').trim();
-  if (!s || /^(0+|direct\s*debit|aaa|n\/?a|-+)$/i.test(s)) return false;
+  if (!s || /^(0+|direct\s*debit|debit|aaa|n\/?a|none|nil|bc|-+)$/i.test(s)) return false;
   return (s.match(/\d/g) || []).length >= 4;
 }
 
@@ -111,12 +125,12 @@ export function runTieOut(
   b = ex.length; const byChq = new Map<string,string[]>();
   for (const v of vouchers) {
     const legs: [string,string][] = [['NET',v.chequeNoNet],['PRA',v.chequeNoPra],['IT',v.chequeNoIncomeTax]];
-    for (const [leg,chq] of legs) if (isRealCheque(chq)) {
+    for (const [leg,chq] of legs) if (isRealCheque(chq, v.bankAccount)) {
       const k = `${bank(v)}|${chq.trim().toUpperCase()}`; byChq.set(k,[...(byChq.get(k)||[]),`${ref(v)} ${leg}`]);
     }
   }
   byChq.forEach((list,k)=>{ if(list.length>1){ const [bk,chq]=k.split('|'); add('High','Duplicate cheque number',bk,chq,`Same real cheque used ${list.length} times: ${list.join('; ')}`); } });
-  finish('Duplicate real cheque numbers (same bank)', b, 'None — blank / 0 / DIRECT DEBIT / AAA placeholder ignored');
+  finish('Duplicate real cheque numbers (same bank)', b, 'None — AAA cheque text (Director Office payment) and blank / 0 / named placeholders ignored');
 
   // 5. Missing fields, dates, bank, amounts
   b = ex.length;

@@ -5,6 +5,7 @@ import { Printer, X, FileText, Layers } from 'lucide-react';
 import { DEFAULT_GVTIW_LOGO, DEFAULT_TEVTA_LOGO, DEFAULT_GOP_LOGO, INITIAL_ACCOUNTS } from '../data/initialData';
 import { formatPakistaniDate } from '../lib/formatters';
 import { isRealChequeNo } from '../lib/paymentEvidence';
+import { isExactAaaBank } from '../lib/exceptionsTieOut';
 import { OFFICIAL_SIGNATORIES } from '../types';
 import { AccountHeadDisplay } from './AccountHeadTag';
 import {
@@ -368,7 +369,7 @@ export const PaymentApprovalForm: React.FC<PaymentApprovalFormProps> = ({
         <div className="flex items-center gap-1 sm:gap-1.5 text-[9px] print:text-[8px] font-mono select-none">
           <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-slate-300 bg-slate-50/90 print:bg-white shadow-2xs">
             <span className="text-[8px] print:text-[7px] uppercase font-sans font-bold text-slate-400 tracking-wider">NET CHEQUE#</span>
-            <span className="font-bold font-mono text-slate-950">{voucher.chequeNoNet}</span>
+            <span className="font-bold font-mono text-slate-950">{isExactAaaBank(voucher.bankAccount) ? '—' : voucher.chequeNoNet}</span>
           </div>
           <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-slate-300 bg-slate-50/90 print:bg-white shadow-2xs">
             <span className="text-[8px] print:text-[7px] uppercase font-sans font-bold text-slate-400 tracking-wider">NET AMOUNT</span>
@@ -547,8 +548,8 @@ export const PaymentApprovalForm: React.FC<PaymentApprovalFormProps> = ({
               <td className="border-r border-slate-900 p-0.5 text-right">{voucher.gstAmount > 0 ? Number(voucher.gstAmount).toLocaleString('en-US', { minimumFractionDigits: 2 }) : '-'}</td>
               <td className="border-r border-slate-900 p-0.5 text-right">{voucher.praTaxOnBill > 0 ? Number(voucher.praTaxOnBill).toLocaleString('en-US', { minimumFractionDigits: 2 }) : '-'}</td>
               <td className="border-r border-slate-900 p-0.5 text-right font-bold">{Number(voucher.billAmountGross).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
-              <td className="border-r border-slate-900 p-0.5 text-right text-rose-700">{voucher.incomeTaxAmount > 0 ? Number(voucher.incomeTaxAmount).toLocaleString('en-US', { minimumFractionDigits: 2 }) : '-'}{isRealChequeNo(voucher.chequeNoIncomeTax) && (<span className="block font-normal text-slate-500 text-[8px] print:text-[7.5px]">Chq {voucher.chequeNoIncomeTax.trim()}</span>)}</td>
-              <td className="border-r border-slate-900 p-0.5 text-right text-rose-700">{voucher.praAmount > 0 ? Number(voucher.praAmount).toLocaleString('en-US', { minimumFractionDigits: 2 }) : '-'}{isRealChequeNo(voucher.chequeNoPra) && (<span className="block font-normal text-slate-500 text-[8px] print:text-[7.5px]">Chq {voucher.chequeNoPra.trim()}</span>)}</td>
+              <td className="border-r border-slate-900 p-0.5 text-right text-rose-700">{voucher.incomeTaxAmount > 0 ? Number(voucher.incomeTaxAmount).toLocaleString('en-US', { minimumFractionDigits: 2 }) : '-'}{isRealChequeNo(voucher.chequeNoIncomeTax, voucher.bankAccount) && (<span className="block font-normal text-slate-500 text-[8px] print:text-[7.5px]">Chq {voucher.chequeNoIncomeTax.trim()}</span>)}</td>
+              <td className="border-r border-slate-900 p-0.5 text-right text-rose-700">{voucher.praAmount > 0 ? Number(voucher.praAmount).toLocaleString('en-US', { minimumFractionDigits: 2 }) : '-'}{isRealChequeNo(voucher.chequeNoPra, voucher.bankAccount) && (<span className="block font-normal text-slate-500 text-[8px] print:text-[7.5px]">Chq {voucher.chequeNoPra.trim()}</span>)}</td>
               <td className="border-r border-slate-900 p-0.5 text-right">-</td>
               <td className="p-0.5 text-right font-black text-slate-950 bg-slate-100 text-[10.5px]">{Number(voucher.chequeAmountNet).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
             </tr>
@@ -590,7 +591,7 @@ export const PaymentApprovalForm: React.FC<PaymentApprovalFormProps> = ({
             CHEQUE NO. :
           </span>
           <span className="col-span-7 font-mono font-black text-slate-950 text-xs sm:text-sm py-0.5 px-2.5 tracking-wider">
-            {voucher.chequeNoNet}
+            {isExactAaaBank(voucher.bankAccount) ? '—' : voucher.chequeNoNet}
           </span>
         </div>
         <div className="grid grid-cols-12">
@@ -694,7 +695,7 @@ export const PaymentApprovalForm: React.FC<PaymentApprovalFormProps> = ({
         </div>
         <div className="col-span-4 px-2.5 py-1.5 flex items-center gap-1.5">
           <span className="font-bold text-slate-700 uppercase text-[10px]">Cheque No :</span>
-          <span className="font-mono font-black text-slate-950 text-xs">{voucher.chequeNoNet}</span>
+          <span className="font-mono font-black text-slate-950 text-xs">{isExactAaaBank(voucher.bankAccount) ? '—' : voucher.chequeNoNet}</span>
         </div>
       </div>
 

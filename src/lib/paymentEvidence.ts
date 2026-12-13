@@ -1,6 +1,7 @@
 import { useEffect, useReducer } from 'react';
 import type { MasterVoucher } from '../data/cashBookData';
 import { appsScriptPost } from './appsScriptApi';
+import { isRealCheque } from './exceptionsTieOut';
 
 // =============================================================
 // PAYMENT EVIDENCE — signed cheque copies on Google Drive.
@@ -56,22 +57,23 @@ const SLOT_LABELS: Record<EvidenceSlot, string> = {
   IT: 'Income Tax Cheque',
 };
 
-export function isRealChequeNo(value: string | undefined | null): boolean {
-  if (!value) return false;
-  const v = value.trim().toUpperCase();
-  return v !== '' && v !== '0' && v !== 'DIRECT DEBIT';
+/** Shared bank-aware predicate (exceptionsTieOut.isRealCheque): exact-AA
+ *  cheque text is never real (Director Office pays AAA); other accounts
+ *  need >= 4 digits with named placeholders excluded. */
+export function isRealChequeNo(value: string | undefined | null, bankAccount?: string | null): boolean {
+  return isRealCheque(value, bankAccount);
 }
 
-/** The cheque slots a voucher actually has. '0', blank and Direct Debit never count. */
+/** The cheque slots a voucher actually has. AAA text, '0', blank and placeholders never count. */
 export function getEvidenceSlots(v: MasterVoucher): { slot: EvidenceSlot; chequeNo: string; amount: number }[] {
   const out: { slot: EvidenceSlot; chequeNo: string; amount: number }[] = [];
-  if (isRealChequeNo(v.chequeNoNet)) {
+  if (isRealChequeNo(v.chequeNoNet, v.bankAccount)) {
     out.push({ slot: 'NET', chequeNo: v.chequeNoNet.trim(), amount: Number(v.chequeAmountNet) || 0 });
   }
-  if (isRealChequeNo(v.chequeNoPra)) {
+  if (isRealChequeNo(v.chequeNoPra, v.bankAccount)) {
     out.push({ slot: 'PRA', chequeNo: v.chequeNoPra.trim(), amount: Number(v.praAmount) || 0 });
   }
-  if (isRealChequeNo(v.chequeNoIncomeTax)) {
+  if (isRealChequeNo(v.chequeNoIncomeTax, v.bankAccount)) {
     out.push({ slot: 'IT', chequeNo: v.chequeNoIncomeTax.trim(), amount: Number(v.incomeTaxAmount) || 0 });
   }
   return out;
