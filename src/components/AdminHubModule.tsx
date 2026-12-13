@@ -64,6 +64,7 @@ import { CorporateVoucherSuccessModal } from './CorporateVoucherSuccessModal';
 import { PaymentApprovalForm } from './PaymentApprovalForm';
 import { BankChargeModal, isBankChargeVoucher, BankChargeSavePayload } from './BankChargeModal';
 import { AnimatedSplashLogos } from './AnimatedSplashLogos';
+import { ExceptionsTieOut } from './ExceptionsTieOut';
 import { formatPKR, toIsoDate, formatPakistaniDate } from '../lib/formatters';
 import { notifySyncStatus, formatSaveErrorMessage, formatDeleteErrorMessage } from '../lib/voucherSync';
 import { appsScriptPost, pingAppsScriptEndpoint, APPS_SCRIPT_ENDPOINT } from '../lib/appsScriptApi';
@@ -139,7 +140,7 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
   // -------------------------------------------------------------
   // 2. WORKSPACE NAVIGATION
   // -------------------------------------------------------------
-  const [activeTab, setActiveTab] = useState<'vouchers' | 'advance' | 'audit'>('vouchers');
+  const [activeTab, setActiveTab] = useState<'vouchers' | 'advance' | 'audit' | 'exceptions'>('vouchers');
 
   // -------------------------------------------------------------
   // 3. CLOUD BACKEND ENDPOINT & DIAGNOSTICS
@@ -2284,6 +2285,11 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                   <Database className="w-3.5 h-3.5 text-emerald-500" />
                   <span>Institutional Backup Operations</span>
                 </>
+              ) : activeTab === 'exceptions' ? (
+                <>
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Exceptions &amp; Tie-Out</span>
+                </>
               ) : (
                 <>
                   <Terminal className="w-3.5 h-3.5 text-indigo-500" />
@@ -2374,6 +2380,12 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                     <div className="text-[10px] text-slate-400">{auditLogs.length} Security &amp; integrity events</div>
                   </div>
                 </button>
+                <button type="button" onClick={() => { setActiveTab('exceptions'); setIsMoreMenuOpen(false); }}
+                  className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer transition-all ${activeTab === 'exceptions' ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  <div><div className="font-bold">Exceptions &amp; Tie-Out</div>
+                  <div className="text-[10px] text-slate-400">Read-only control check — changes nothing</div></div>
+                </button>
               </div>
             </>
           )}
@@ -2383,6 +2395,8 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
       {/* ------------------------------------------------------------- */}
       {/* 20.4 TAB 1: VOUCHER REGISTRY & LIFO LEDGER                     */}
       {/* ------------------------------------------------------------- */}
+      {activeTab === 'exceptions' && <ExceptionsTieOut darkMode={darkMode} vouchers={vouchers} />}
+
       {activeTab === 'vouchers' && (
         <div className="space-y-4 animate-in fade-in duration-150">
           {/* Search & Bank Filter Controls */}
