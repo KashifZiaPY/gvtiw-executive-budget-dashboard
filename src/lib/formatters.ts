@@ -234,6 +234,27 @@ export function toIsoDate(d: string | Date | number | null | undefined): string 
 }
 
 /**
+ * Download CSV text as a Blob.
+ *
+ * Never use a data: URI here: encodeURI() leaves "#" unescaped, so the
+ * browser treats the first "#" in the data (for example "Ref#1313...") as
+ * the start of a URL fragment and silently truncates the downloaded file.
+ * The UTF-8 BOM also makes Excel read arrows, dashes and other Unicode text
+ * correctly.
+ */
+export function downloadCSVContent(content: string, filename: string): void {
+  const blob = new Blob(['\uFEFF', content], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
  * Export dataset to CSV string
  */
 export function exportToCSV(filename: string, rows: Record<string, any>[], sourceLabel?: string): void {
@@ -257,14 +278,7 @@ export function exportToCSV(filename: string, rows: Record<string, any>[], sourc
     '"e-CashBook & Voucher System developed by MKZ for institute 33028"',
   ].join('\r\n');
 
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.setAttribute('href', url);
-  link.setAttribute('download', filename);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  downloadCSVContent(csvContent, filename);
 }
 
 /**

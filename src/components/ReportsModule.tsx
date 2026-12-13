@@ -12,7 +12,7 @@ import { usePayeeList } from '../lib/payeeList';
 import { AccountHead, OFFICIAL_SIGNATORIES } from '../types';
 import { INITIAL_ACCOUNTS } from '../data/initialData';
 import { PaymentApprovalForm } from './PaymentApprovalForm';
-import { formatPKR, formatPakistaniDate } from '../lib/formatters';
+import { formatPKR, formatPakistaniDate, downloadCSVContent } from '../lib/formatters';
 import {
   CashBookStatementView,
 } from './CashBookStatementView';
@@ -1482,7 +1482,6 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     ]);
 
     const csvContent =
-      'data:text/csv;charset=utf-8,' +
       [
         '"Source: Reports & Statements → Cashbook Statement"',
         headers.join(','),
@@ -1490,13 +1489,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
         '',
         '"e-CashBook & Voucher System developed by MKZ for institute 33028"',
       ].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `GVTIW_CashBook_Statement_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCSVContent(csvContent, `GVTIW_CashBook_Statement_${new Date().toISOString().slice(0, 10)}.csv`);
   };
 
   const handleExportCashBookCSV = async (data: CashBookStatementData) => {
@@ -1655,7 +1648,6 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       ]);
 
       const csvContent =
-        'data:text/csv;charset=utf-8,' +
         [
           '"Source: Reports & Statements → Head Expenditure Statement (Multi-Head)"',
           headers.join(','),
@@ -1663,16 +1655,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           '',
           '"e-CashBook & Voucher System developed by MKZ for institute 33028"',
         ].join('\n');
-      const encodedUri = encodeURI(csvContent);
-      const link = document.createElement('a');
-      link.setAttribute('href', encodedUri);
-      link.setAttribute(
-        'download',
-        `Consolidated_Multi_Head_Statement_${multiHeadExpenditureData.selectedHeadCodes.join('_')}_${new Date().toISOString().slice(0, 10)}.csv`
-      );
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      downloadCSVContent(csvContent, `Consolidated_Multi_Head_Statement_${multiHeadExpenditureData.selectedHeadCodes.join('_')}_${new Date().toISOString().slice(0, 10)}.csv`);
       return;
     }
 
@@ -1791,7 +1774,6 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     ]);
 
     const csvContent =
-      'data:text/csv;charset=utf-8,' +
       [
         '"Source: Reports & Statements → Head Expenditure Statement"',
         headers.join(','),
@@ -1799,13 +1781,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
         '',
         '"e-CashBook & Voucher System developed by MKZ for institute 33028"',
       ].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `GVTIW_Head_Expenditure_Statement_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCSVContent(csvContent, `GVTIW_Head_Expenditure_Statement_${new Date().toISOString().slice(0, 10)}.csv`);
   };
 
   const handleExportHeadCSV = async (data: HeadExpenditureStatementData) => {
@@ -1951,7 +1927,6 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       ]);
 
       const csvContent =
-        'data:text/csv;charset=utf-8,' +
         [
           '"Source: Reports & Statements → FBR Withholding Statement"',
           headers.join(','),
@@ -1960,13 +1935,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           '"e-CashBook & Voucher System developed by MKZ for institute 33028"',
         ].join('\n');
 
-      const encodedUri = encodeURI(csvContent);
-      const link = document.createElement('a');
-      link.setAttribute('href', encodedUri);
-      link.setAttribute('download', `GVTIW_FBR_Monthly_Withholding_Statement_${new Date().toISOString().slice(0, 10)}.csv`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      downloadCSVContent(csvContent, `GVTIW_FBR_Monthly_Withholding_Statement_${new Date().toISOString().slice(0, 10)}.csv`);
       return;
     }
 
@@ -2023,7 +1992,6 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       ]);
 
       const csvContent =
-        'data:text/csv;charset=utf-8,' +
         [
           '"Source: Reports & Statements → PRA Sales Tax Statement"',
           headers.join(','),
@@ -2032,13 +2000,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           '"e-CashBook & Voucher System developed by MKZ for institute 33028"',
         ].join('\n');
 
-      const encodedUri = encodeURI(csvContent);
-      const link = document.createElement('a');
-      link.setAttribute('href', encodedUri);
-      link.setAttribute('download', `GVTIW_PRA_Monthly_Sales_Tax_Statement_${new Date().toISOString().slice(0, 10)}.csv`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      downloadCSVContent(csvContent, `GVTIW_PRA_Monthly_Sales_Tax_Statement_${new Date().toISOString().slice(0, 10)}.csv`);
       return;
     }
 
@@ -2107,7 +2069,6 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     ]);
 
     const csvContent =
-      'data:text/csv;charset=utf-8,' +
       [
         `"Source: Reports & Statements → ${reportName}"`,
         headers.join(','),
@@ -2116,13 +2077,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
         '"e-CashBook & Voucher System developed by MKZ for institute 33028"',
       ].join('\n');
 
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `GVTIW_${reportName}_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCSVContent(csvContent, `GVTIW_${reportName}_${new Date().toISOString().slice(0, 10)}.csv`);
   };
 
   const handleExportCSV = async (reportName: string) => {

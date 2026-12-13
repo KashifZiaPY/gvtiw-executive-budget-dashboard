@@ -27,7 +27,8 @@ import {
   NAVTTC_OPENING_GRANT_BALANCE,
 } from '../lib/reportingEngine';
 import { getOpeningBalance } from '../lib/balanceEngine';
-import { formatPKR, format12HourDate, formatPakistaniDate } from '../lib/formatters';
+import { formatPKR, format12HourDate, formatPakistaniDate, downloadCSVContent } from '../lib/formatters';
+import { exportDigitalCashBookExcel } from '../lib/excelExportEngine';
 import {
   BookOpen,
   Search,
@@ -42,6 +43,7 @@ import {
   ArrowUpRight,
   ShieldCheck,
   FileText,
+  FileSpreadsheet,
   PlusCircle,
   Trash2,
   X,
@@ -719,7 +721,36 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
     }
   };
 
-  // Export CashBook to CSV
+  // Shared export text: the folio's bill/invoice line travels with the
+  // narration, exactly as it is shown on screen and in print.
+  const cashBookExportParticulars = (e: CashBookEntry) => {
+    const linkedVoucher =
+      (e.voucherSerial && voucherMap.get(e.voucherSerial)) || (e.vNo && voucherMap.get(e.vNo));
+    const billInfo = formatCashBookBillInfo(
+      e.billNo || linkedVoucher?.billNo,
+      e.billDate || linkedVoucher?.billDate
+    );
+    return billInfo ? `${e.particulars}\n${billInfo}` : e.particulars;
+  };
+
+  const cashBookExportVoucherNo = (e: CashBookEntry) => {
+    if (e.entryType === 'RECEIPT' && !e.vNo) {
+      return e.voucherSerial ? `REC (${e.voucherSerial})` : 'REC';
+    }
+    if (e.vNo && e.voucherSerial) {
+      return e.vNo === e.voucherSerial ? e.vNo : `${e.vNo} (${e.voucherSerial})`;
+    }
+    return e.vNo || e.voucherSerial || '—';
+  };
+
+  const cashBookFilteredWarning =
+    searchTerm || anyHeaderFilterActive
+      ? `FILTERED EXTRACT — NOT THE COMPLETE STATEMENT • Filters applied: ${filterCriteriaText} • Balances shown are the ledger running balances.`
+      : '';
+
+  // Export CashBook to CSV. downloadCSVContent uses a Blob, never a data URI:
+  // a data URI truncates the file at the first "#" in the ledger text
+  // (the AAA folio stopped inside "Ref#13132130885109" on row 2).
   const handleExportCSV = () => {
     if (!currentAccount) return;
     const headers = [
@@ -736,41 +767,95 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
       'Payments (Credit)',
       'Running Balance',
     ];
+    const csvCell = (value: string | number | null | undefined) =>
+      typeof value === 'number' ? value : `"${String(value ?? '').replace(/"/g, '""')}"`;
 
     const rows = filteredEntries.map((e) => [
       e.srNo,
       e.date,
       e.month,
-      `"${e.vNo}"`,
-      `"${e.voucherSerial}"`,
-      `"${e.particulars.replace(/"/g, '""')}"`,
-      `"${e.paidToBy.replace(/"/g, '""')}"`,
-      `"${e.accountHead.replace(/"/g, '""')}"`,
-      `"${e.chequeNo}"`,
+      e.vNo,
+      e.voucherSerial,
+      cashBookExportParticulars(e),
+      e.paidToBy,
+      e.accountHead,
+      e.chequeNo,
       e.receipts,
       e.payments,
       e.runningBalance,
     ]);
 
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      [
-        '"Source: CashBook → Double-Column Folio"',
-        `CashBook: ${activeFolioMeta.fullName} - Account No: ${activeFolioMeta.accountNo}`,
-        `Period: ${periodDateRange.label} | Opening Balance: ${periodFinancials.openingBalance} | Total Receipts: ${periodFinancials.totalReceipts} | Total Payments: ${periodFinancials.totalPayments} | Closing Balance: ${periodFinancials.closingBalance}${isNavttcActive ? ` | Sort: ${navttcSortOrder}` : ''}`,
-        headers.join(','),
-        ...rows.map((r) => r.join(',')),
-        '',
-        '"e-CashBook & Voucher System developed by MKZ for institute 33028"',
-      ].join('\n');
+    const csvContent = [
+      csvCell('Source: CashBook → Double-Column Folio'),
+      csvCell(`CashBook: ${activeFolioMeta.fullName} - Account No: ${activeFolioMeta.accountNo}`),
+      csvCell(
+        `Period: ${periodDateRange.label} | Opening Balance: ${periodFinancials.openingBalance} | Total Receipts: ${periodFinancials.totalReceipts} | Total Payments: ${periodFinancials.totalPayments} | Closing Balance: ${periodFinancials.closingBalance}${isNavttcActive ? ` | Sort: ${navttcSortOrder}` : ''}`
+      ),
+      ...(cashBookFilteredWarning ? [csvCell(cashBookFilteredWarning)] : []),
+      headers.map(csvCell).join(','),
+      ...rows.map((r) => r.map(csvCell).join(',')),
+      '',
+      csvCell('e-CashBook & Voucher System developed by MKZ for institute 33028'),
+    ].join('\r\n');
 
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `GVTIW_CashBook_${activeFolioMeta.code}_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCSVContent(
+      csvContent,
+      `GVTIW_CashBook_${activeFolioMeta.code}_${new Date().toISOString().slice(0, 10)}.csv`
+    );
+  };
+
+  // Export the same displayed folio as a true Excel workbook (.xlsx), with
+  // the opening row, numeric amounts and formula totals.
+  const handleExportExcel = async () => {
+    if (!currentAccount) return;
+    try {
+      await exportDigitalCashBookExcel({
+        reportTitle: isNavttcActive
+          ? 'OFFICIAL NAVTTC SPECIAL CASH BOOK FOLIO — FY 2026-2027'
+          : 'OFFICIAL CASH BOOK FOLIO — FY 2026-2027',
+        accountName: activeFolioMeta.fullName,
+        accountCode: activeFolioMeta.code,
+        accountNo: activeFolioMeta.accountNo,
+        bankName: activeFolioMeta.bankName,
+        branch: activeFolioMeta.branch,
+        periodLabel: periodDateRange.label,
+        openingDate: periodDateRange.displayStartDate,
+        openingMonth: periodDateRange.displayMonth,
+        openingLabel: isNavttcActive
+          ? `NAVTTC OPENING SPECIAL GRANT ALLOCATION BROUGHT FORWARD (${periodDateRange.label})`
+          : isRegularNsActive
+          ? `REGULAR NON-SALARY OPENING BALANCE BROUGHT FORWARD (${periodDateRange.label})`
+          : `OPENING BALANCE BROUGHT FORWARD (${periodDateRange.label})`,
+        openingBalance: periodFinancials.openingBalance,
+        totalReceipts: periodFinancials.totalReceipts,
+        totalPayments: periodFinancials.totalPayments,
+        closingBalance: periodFinancials.closingBalance,
+        rows: filteredEntries.map((e) => ({
+          srNo: e.srNo,
+          date: e.date,
+          month: e.month,
+          voucherNo: cashBookExportVoucherNo(e),
+          particulars: cashBookExportParticulars(e),
+          paidToBy: e.paidToBy,
+          accountHead: e.accountHead,
+          chequeNo: e.chequeNo,
+          receipts: e.receipts,
+          payments: e.payments,
+          balance: e.runningBalance,
+        })),
+        filteredWarning: cashBookFilteredWarning || undefined,
+        sortLabel: isNavttcActive
+          ? navttcSortOrder === 'CHEQUE_THEN_DATE'
+            ? 'Cheque-wise → Date-wise'
+            : 'Date-wise → Cheque-wise'
+          : undefined,
+        filename: `GVTIW_CashBook_${activeFolioMeta.code}_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      });
+    } catch (err) {
+      console.error('Failed to export CashBook Excel file:', err);
+      alert('Failed to generate Excel file. Exporting CSV as fallback.');
+      handleExportCSV();
+    }
   };
 
   const handlePrint = () => {
@@ -1175,7 +1260,7 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
           : 'bg-gradient-to-r from-blue-900 via-slate-900 to-indigo-950 border-slate-800 text-white shadow-xl'
       }`}>
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
               <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase font-mono tracking-wider border ${
                 isNavttcActive
@@ -1202,7 +1287,7 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap justify-end">
+          <div className="flex items-center gap-2 flex-wrap xl:flex-nowrap justify-end shrink-0">
             {activeAccountKey === 'FC' && (
               <button
                 onClick={() => setShowTfcHubModal(true)}
@@ -1212,6 +1297,14 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
                 <span>BOP Fee Challan Hub</span>
               </button>
             )}
+            <button
+              onClick={handleExportExcel}
+              className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
+              title="Download this cashbook as an Excel workbook (.xlsx) with formula totals"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-100" />
+              <span>Export Excel</span>
+            </button>
             <button
               onClick={handleExportCSV}
               className="px-3 py-2 bg-white/10 hover:bg-white/20 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 border border-white/20 shadow-xs transition-all cursor-pointer"

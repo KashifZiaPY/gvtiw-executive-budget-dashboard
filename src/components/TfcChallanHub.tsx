@@ -19,7 +19,7 @@ import { TfcFeeRegisterView } from './TfcFeeRegisterView';
 import { TfcTransferStatement } from './TfcTransferStatement';
 import { TfcPendingDues } from './TfcPendingDues';
 import { TfcCourseMultiSelect } from './TfcCourseMultiSelect';
-import { formatPKR, formatCNIC, formatPakistaniDate } from '../lib/formatters';
+import { formatPKR, formatCNIC, formatPakistaniDate, downloadCSVContent } from '../lib/formatters';
 import { generateReceiptsRegisterPdf, generateHardCashBookPdf, generateDistributionOverviewPdf } from '../lib/tfcPdfGenerator';
 import {
   Building2,
@@ -1636,14 +1636,8 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
       ];
     });
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `GVTIW_TFC_Portal_Challans_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const csvContent = [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+    downloadCSVContent(csvContent, `GVTIW_TFC_Portal_Challans_${new Date().toISOString().slice(0, 10)}.csv`);
   };
 
   // Print Isolated Distribution Overview (its own portal, like the other reports)

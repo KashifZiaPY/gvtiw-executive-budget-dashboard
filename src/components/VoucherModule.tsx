@@ -4,7 +4,7 @@ import { PaymentApprovalForm } from './PaymentApprovalForm';
 import { VoucherEntryModal } from './VoucherEntryModal';
 import { CorporateDeleteVoucherModal } from './CorporateDeleteVoucherModal';
 import { BankChargeModal, isBankChargeVoucher, BankChargeSavePayload } from './BankChargeModal';
-import { formatPKR, toIsoDate, formatPakistaniDate } from '../lib/formatters';
+import { formatPKR, toIsoDate, formatPakistaniDate, downloadCSVContent } from '../lib/formatters';
 import { notifySyncStatus, formatDeleteErrorMessage } from '../lib/voucherSync';
 import {
   Search,
@@ -697,20 +697,13 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
     ]);
 
     const csvContent =
-      'data:text/csv;charset=utf-8,' +
       [
         '"Source: Master Voucher → Master Vouchers Export"',
         headers.join(','),
         ...rows.map((e) => e.join(',')),
         '"e-CashBook & Voucher System developed by MKZ for institute 33028"',
       ].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `GVTIW_Master_Vouchers_Export_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCSVContent(csvContent, `GVTIW_Master_Vouchers_Export_${new Date().toISOString().slice(0, 10)}.csv`);
   };
 
   return (

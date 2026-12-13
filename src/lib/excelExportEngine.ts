@@ -864,6 +864,248 @@ export async function exportCashBookStatementExcel(p: CashBookExportParams): Pro
 }
 
 // ============================================================================
+// 4B. DIGITAL CASHBOOK FOLIO EXPORT (.xlsx)
+// ============================================================================
+export interface DigitalCashBookExportRow {
+  srNo: number | string;
+  date: string;
+  month: string;
+  voucherNo: string;
+  particulars: string;
+  paidToBy: string;
+  accountHead: string;
+  chequeNo: string;
+  receipts: number;
+  payments: number;
+  balance: number;
+}
+
+export interface DigitalCashBookExportParams {
+  reportTitle: string;
+  accountName: string;
+  accountCode: string;
+  accountNo: string;
+  bankName: string;
+  branch: string;
+  periodLabel: string;
+  openingDate: string;
+  openingMonth: string;
+  openingLabel: string;
+  openingBalance: number;
+  totalReceipts: number;
+  totalPayments: number;
+  closingBalance: number;
+  rows: DigitalCashBookExportRow[];
+  filteredWarning?: string;
+  sortLabel?: string;
+  filename: string;
+}
+
+export async function exportDigitalCashBookExcel(p: DigitalCashBookExportParams): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'GVTIW Management System';
+  wb.created = new Date();
+  const ws = wb.addWorksheet(`${p.accountCode} Cash Book`.slice(0, 31), {
+    views: [{ showGridLines: false }],
+  });
+
+  ws.columns = [7, 13, 12, 18, 52, 21, 30, 15, 16, 16, 18].map((width) => ({ width }));
+  ws.pageSetup = {
+    orientation: 'landscape',
+    paperSize: 9, // A4
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+    horizontalCentered: true,
+  };
+  ws.pageSetup.margins = { left: 0.25, right: 0.25, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 };
+  ws.headerFooter.oddFooter = '&C&8e-CashBook && Voucher System developed by MKZ for institute 33028  •  Page &P of &N';
+
+  const deepGreen = '064E3B';
+  const slate = '0F172A';
+  const moneyFormat = '#,##0.00;(#,##0.00)';
+  const thinBorder = {
+    top: { style: 'thin' as const, color: { argb: COLORS.BORDER_GRAY } },
+    bottom: { style: 'thin' as const, color: { argb: COLORS.BORDER_GRAY } },
+    left: { style: 'thin' as const, color: { argb: COLORS.BORDER_GRAY } },
+    right: { style: 'thin' as const, color: { argb: COLORS.BORDER_GRAY } },
+  };
+
+  const titleRows = [
+    'GOVT. VOCATIONAL TRAINING INSTITUTE FOR WOMEN SAMANABAD, FAISALABAD',
+    p.reportTitle,
+    `${p.accountName}  •  A/C NO: ${p.accountNo}`,
+  ];
+  titleRows.forEach((value, index) => {
+    const rowNo = index + 1;
+    ws.mergeCells(`A${rowNo}:K${rowNo}`);
+    const cell = ws.getCell(`A${rowNo}`);
+    cell.value = value;
+    cell.font = {
+      name: 'Arial',
+      size: index === 0 ? 13 : index === 1 ? 11 : 9.5,
+      bold: true,
+      color: { argb: COLORS.WHITE },
+    };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: deepGreen } };
+    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    ws.getRow(rowNo).height = index === 0 ? 24 : 20;
+  });
+
+  ws.mergeCells('A4:K4');
+  const meta = ws.getCell('A4');
+  meta.value = [
+    `${p.bankName} • ${p.branch}`,
+    `Period: ${p.periodLabel}`,
+    `Records: ${p.rows.length}`,
+    ...(p.sortLabel ? [`Sort: ${p.sortLabel}`] : []),
+  ].join('    |    ');
+  meta.font = { name: 'Arial', size: 9, bold: true, color: { argb: COLORS.TEXT_DARK } };
+  meta.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'ECFDF5' } };
+  meta.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+  ws.getRow(4).height = 19;
+
+  let headerRowNo = 5;
+  if (p.filteredWarning) {
+    ws.mergeCells('A5:K5');
+    const warning = ws.getCell('A5');
+    warning.value = p.filteredWarning;
+    warning.font = { name: 'Arial', size: 9, bold: true, color: { argb: '92400E' } };
+    warning.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFBEB' } };
+    warning.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    ws.getRow(5).height = 30;
+    headerRowNo = 6;
+  }
+
+  const headers = [
+    'Sr #',
+    'Date',
+    'Month',
+    'V #',
+    'Particulars / Narration',
+    'Paid To / By',
+    'Budget Account Head',
+    'Cheque #',
+    'Receipts (Rs.)',
+    'Payments (Rs.)',
+    'Balance (Rs.)',
+  ];
+  const headerRow = ws.getRow(headerRowNo);
+  headers.forEach((value, index) => {
+    const cell = headerRow.getCell(index + 1);
+    cell.value = value;
+    cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: COLORS.WHITE } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: slate } };
+    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    cell.border = thinBorder;
+  });
+  headerRow.height = 28;
+  ws.views = [{ showGridLines: false, state: 'frozen', ySplit: headerRowNo }];
+  ws.pageSetup.printTitlesRow = `${headerRowNo}:${headerRowNo}`;
+
+  let currRow = headerRowNo + 1;
+  const openingRowNo = currRow;
+  const openingRow = ws.getRow(currRow);
+  openingRow.getCell(1).value = '—';
+  openingRow.getCell(2).value = p.openingDate;
+  openingRow.getCell(3).value = p.openingMonth;
+  openingRow.getCell(4).value = '—';
+  ws.mergeCells(`E${currRow}:J${currRow}`);
+  openingRow.getCell(5).value = p.openingLabel;
+  openingRow.getCell(11).value = p.openingBalance;
+  openingRow.getCell(11).numFmt = moneyFormat;
+  for (let c = 1; c <= 11; c++) {
+    const cell = openingRow.getCell(c);
+    cell.font = { name: 'Arial', size: 9.5, bold: true, color: { argb: COLORS.TEXT_DARK } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'F1F5F9' } };
+    cell.border = thinBorder;
+    cell.alignment = { vertical: 'middle', wrapText: true };
+  }
+  [1, 2, 3, 4].forEach((c) => (openingRow.getCell(c).alignment = { horizontal: 'center', vertical: 'middle' }));
+  openingRow.getCell(11).alignment = { horizontal: 'right', vertical: 'middle' };
+  openingRow.height = 20;
+  currRow++;
+
+  const dataRowStart = currRow;
+  const linesFor = (text: string, charsPerLine: number) =>
+    String(text || '')
+      .split('\n')
+      .reduce((total, part) => total + Math.max(1, Math.ceil(part.length / charsPerLine)), 0);
+
+  p.rows.forEach((r, index) => {
+    const row = ws.getRow(currRow);
+    const values: Array<string | number | null> = [
+      r.srNo,
+      r.date,
+      r.month,
+      r.voucherNo,
+      r.particulars,
+      r.paidToBy,
+      r.accountHead,
+      r.chequeNo || '—',
+      r.receipts > 0 ? r.receipts : null,
+      r.payments > 0 ? r.payments : null,
+      r.balance,
+    ];
+    values.forEach((value, cellIndex) => {
+      const cell = row.getCell(cellIndex + 1);
+      cell.value = value;
+      cell.font = { name: 'Arial', size: 9.5, color: { argb: COLORS.TEXT_DARK } };
+      cell.border = thinBorder;
+      cell.alignment = { vertical: 'middle', wrapText: true };
+      if (index % 2 === 1) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.LIGHT_GRAY } };
+      }
+    });
+    [1, 2, 3, 4, 8].forEach((c) => (row.getCell(c).alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }));
+    [9, 10, 11].forEach((c) => {
+      row.getCell(c).numFmt = moneyFormat;
+      row.getCell(c).alignment = { horizontal: 'right', vertical: 'middle' };
+    });
+    row.getCell(11).font = { name: 'Arial', size: 9.5, bold: true, color: { argb: COLORS.TEXT_DARK } };
+    const lines = Math.max(
+      linesFor(r.particulars, 52),
+      linesFor(r.paidToBy, 20),
+      linesFor(r.accountHead, 29),
+      linesFor(r.voucherNo, 17)
+    );
+    row.height = Math.min(76, Math.max(19, lines * 13.5 + 5));
+    currRow++;
+  });
+  const dataRowEnd = currRow - 1;
+
+  const totalRowNo = currRow;
+  const totalRow = ws.getRow(currRow);
+  ws.mergeCells(`A${currRow}:H${currRow}`);
+  totalRow.getCell(1).value = 'CASHBOOK TOTAL & CLOSING RECONCILED POSITION:';
+  totalRow.getCell(9).value = p.rows.length
+    ? { formula: `SUM(I${dataRowStart}:I${dataRowEnd})`, result: p.totalReceipts }
+    : 0;
+  totalRow.getCell(10).value = p.rows.length
+    ? { formula: `SUM(J${dataRowStart}:J${dataRowEnd})`, result: p.totalPayments }
+    : 0;
+  totalRow.getCell(11).value = {
+    formula: `K${openingRowNo}+I${totalRowNo}-J${totalRowNo}`,
+    result: p.closingBalance,
+  };
+  for (let c = 1; c <= 11; c++) {
+    const cell = totalRow.getCell(c);
+    cell.font = { name: 'Arial', size: 9.5, bold: true, color: { argb: COLORS.WHITE } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: slate } };
+    cell.border = thinBorder;
+    cell.alignment = { vertical: 'middle' };
+  }
+  totalRow.getCell(1).alignment = { horizontal: 'right', vertical: 'middle' };
+  [9, 10, 11].forEach((c) => {
+    totalRow.getCell(c).numFmt = moneyFormat;
+    totalRow.getCell(c).alignment = { horizontal: 'right', vertical: 'middle' };
+  });
+  totalRow.height = 22;
+
+  await downloadWorkbook(wb, p.filename);
+}
+
+// ============================================================================
 // 5. GENERAL REPORT EXPORT (Payee, Amount, FBR, PRA) (.xlsx)
 // ============================================================================
 export interface GeneralReportExportParams {
