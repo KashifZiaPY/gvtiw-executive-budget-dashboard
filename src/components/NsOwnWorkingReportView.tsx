@@ -21,7 +21,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { exportNsOwnWorkingExcel } from '../lib/excelExportEngine';
-import { dataHealthWarning, getDataHealth, markDataSeed, recordDataProblem, recordDataSuccess } from '../lib/dataHealth';
+import { dataHealthWarning, markDataSeed, recordDataProblem, recordDataSuccess } from '../lib/dataHealth';
 import { DataHealthBanner } from './DataHealthPanel';
 import rawData from '../data/nsOwnReportData.json';
 
@@ -150,8 +150,11 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
   const rangeDates = useDateRangeGuard(customStartDate, setCustomStartDate, customEndDate, setCustomEndDate);
 
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [lastRefreshed, setLastRefreshed] = useState<string>(() => { const h = getDataHealth().find((x) => x.id === 'ns-own'); return h?.lastSuccessAt ? formatTimestamp(new Date(h.lastSuccessAt)) : 'Not live — built-in fallback'; });
-  useEffect(() => { markDataSeed('ns-own', (rawData as string[][]).length); }, []);
+  // Rows always start as the built-in seed, so never show an old sync time:
+  // the auto-sync below replaces this only on a real live success.
+  const [lastRefreshed, setLastRefreshed] = useState<string>('Not live — built-in fallback');
+  const syncInFlightRef = useRef(false);
+  const syncMountedRef = useRef(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -208,6 +211,8 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
 
   // Live Sync from the Google Sheet GID: 1689777979
   const fetchLiveSheetData = async () => {
+    if (syncInFlightRef.current) return; // one sync at a time (auto or manual)
+    syncInFlightRef.current = true;
     setIsRefreshing(true);
     try {
       const csvUrl =
@@ -257,16 +262,34 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
         }
       }
 
-      if (parsedRows.length > 10) {
+      if (!syncMountedRef.current) return; // screen closed mid-sync: apply nothing
+      if (parsedRows.length > 10 && parsedRows.some((r) => r.length >= 10)) {
         setRows(parsedRows); recordDataSuccess('ns-own', parsedRows.length);
         setLastRefreshed(formatTimestamp(new Date()));
+      } else {
+        // Short/invalid response: keep the seed rows and the clear seed warning.
+        recordDataProblem('ns-own', { seed: true, error: 'Live sheet response was too short or invalid' });
       }
     } catch (err) {
-      recordDataProblem('ns-own', { seed: true, error: err });
+      if (syncMountedRef.current) recordDataProblem('ns-own', { seed: true, error: err });
     } finally {
-      setIsRefreshing(false);
+      syncInFlightRef.current = false;
+      if (syncMountedRef.current) setIsRefreshing(false);
     }
   };
+
+  // Auto-sync once when the screen opens. The whole app is behind the front-door
+  // PIN gate (App renders only the lock screen while locked), so this component
+  // can mount — and therefore fetch — only in an unlocked session. Until the
+  // live sheet lands, the seed warning stays up and the button reads Syncing...;
+  // the manual Live Sync button remains for a later refresh.
+  useEffect(() => {
+    syncMountedRef.current = true;
+    markDataSeed('ns-own', (rawData as string[][]).length);
+    void fetchLiveSheetData();
+    return () => { syncMountedRef.current = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Convert 2D array into structured typed rows with category tracking
   const parsedItems = useMemo<SheetReportRow[]>(() => {
