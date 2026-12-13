@@ -294,8 +294,8 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
       setPopupModal({
         isOpen: true,
         type: 'success',
-        title: 'Registry & Cloud Status Synchronized',
-        message: 'Synchronized live vouchers ledger, audit logs, and latest Google Sheets cloud backup state.',
+        title: 'Local Registry Reloaded',
+        message: 'Voucher list was reloaded from this browser cache only. Audit and backup status were requested separately; use Data Health for live source status.',
       });
     }, 400);
   };

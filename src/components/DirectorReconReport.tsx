@@ -861,13 +861,9 @@ export function DirectorReconciliationReport({
     setSyncFeedback('Reading live sheets...');
     try {
       const result = await fetchLiveCashBookFromGoogleSheet();
-      if (result) {
-        setLiveVouchers(result.vouchers);
-        setLiveCashBookStates(result.cashBookStates);
-        setSyncFeedback(`✓ Live data updated (${result.vouchers.length} vouchers)`);
-      } else {
-        setSyncFeedback('✓ Synced with verified live sheets');
-      }
+      setLiveVouchers(result.vouchers);
+      setLiveCashBookStates(result.cashBookStates);
+      setSyncFeedback(result.success && !result.partial ? `✓ Live data updated (${result.vouchers.length} vouchers)` : `⚠ ${result.message}`);
     } catch {
       setSyncFeedback('Using local cached cash book records');
     } finally {

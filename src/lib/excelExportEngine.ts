@@ -5,6 +5,7 @@
  */
 
 import ExcelJS from 'exceljs';
+import { dataHealthWarning } from './dataHealth';
 
 // Standard styling palettes
 const COLORS = {
@@ -31,6 +32,14 @@ const NUM_FORMAT_INT = '#,##0';
  */
 export async function downloadWorkbook(workbook: ExcelJS.Workbook, filename: string): Promise<void> {
   const cleanFilename = filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`;
+  const warning = dataHealthWarning();
+  if (warning && !workbook.getWorksheet('DATA WARNING')) {
+    const ws = workbook.addWorksheet('DATA WARNING', { properties: { tabColor: { argb: 'D97706' } } });
+    workbook.worksheets.splice(workbook.worksheets.indexOf(ws), 1); workbook.worksheets.unshift(ws);
+    ws.getColumn(1).width = 130; ws.getCell('A1').value = warning;
+    ws.getCell('A1').font = { bold: true, color: { argb: '991B1B' }, size: 13 };
+    ws.getCell('A1').alignment = { wrapText: true, vertical: 'middle' }; ws.getRow(1).height = 60;
+  }
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

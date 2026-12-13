@@ -20,6 +20,8 @@ import { TfcTransferStatement } from './TfcTransferStatement';
 import { TfcPendingDues } from './TfcPendingDues';
 import { TfcCourseMultiSelect } from './TfcCourseMultiSelect';
 import { formatPKR, formatCNIC, formatPakistaniDate, downloadCSVContent } from '../lib/formatters';
+import { getDataHealth, hasCache, recordDataProblem, recordDataSuccess } from '../lib/dataHealth';
+import { DataHealthBanner } from './DataHealthPanel';
 import { generateReceiptsRegisterPdf, generateHardCashBookPdf, generateDistributionOverviewPdf } from '../lib/tfcPdfGenerator';
 import {
   Building2,
@@ -249,23 +251,24 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
       const parsedRecords = parseGoogleSheetRawToTfcChallans(result.data);
       if (parsedRecords.length > 0) {
         setChallans(parsedRecords);
-        saveStoredTfcChallans(parsedRecords);
+        saveStoredTfcChallans(parsedRecords); recordDataSuccess('tfc', parsedRecords.length);
         setBackendSyncStatus({
           lastSyncTime: new Date().toLocaleTimeString(),
           success: true,
           message: `Synced ${parsedRecords.length} challans from BOP_TFC_RAW Google Sheet`,
         });
       } else {
+        recordDataProblem('tfc', { hasCache: hasCache('gvtiw_tfc_challans_v5', 'gvtiw_tfc_challans_v4'), seed: true, error: 'Google Sheet returned 0 trainee rows' });
         setBackendSyncStatus({
-          lastSyncTime: new Date().toLocaleTimeString(),
+          lastSyncTime: getDataHealth().find((x) => x.id === 'tfc')?.lastSuccessAt ? new Date(getDataHealth().find((x) => x.id === 'tfc')!.lastSuccessAt!).toLocaleString('en-GB') : 'Not recorded',
           success: false,
-          message: 'Google Sheet returned 0 trainee rows',
+          message: 'Google Sheet returned 0 trainee rows — last good data kept',
         });
       }
     } catch (err: any) {
-      console.error('Error syncing from BOP_TFC_RAW Web App:', err);
+      recordDataProblem('tfc', { hasCache: hasCache('gvtiw_tfc_challans_v5', 'gvtiw_tfc_challans_v4'), seed: true, error: err });
       setBackendSyncStatus({
-        lastSyncTime: new Date().toLocaleTimeString(),
+        lastSyncTime: getDataHealth().find((x) => x.id === 'tfc')?.lastSuccessAt ? new Date(getDataHealth().find((x) => x.id === 'tfc')!.lastSuccessAt!).toLocaleString('en-GB') : 'Not recorded',
         success: false,
         message: err.message || 'Failed to connect to Google Sheet Web App',
       });
@@ -1768,13 +1771,14 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
               </span>
             </div>
             <span className="text-teal-300/80 font-mono text-[10px]">
-              Last Synced: {backendSyncStatus.lastSyncTime}
+              Last good sync: {backendSyncStatus.lastSyncTime}
             </span>
           </div>
         )}
       </div>
 
       {/* ------------------------------------------------------------- */}
+      <DataHealthBanner ids={['tfc']} />
       {/* 2. EXECUTIVE RECONCILIATION KPI DECK (HIGH CONTRAST)           */}
       {/* ------------------------------------------------------------- */}
       <div className={`p-6 border-b ${darkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-300'}`}>

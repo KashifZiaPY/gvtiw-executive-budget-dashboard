@@ -1,6 +1,7 @@
 import { useEffect, useReducer } from 'react';
 import { MASTER_PAYEE_LIST, PayeeRecord } from '../data/voucherMasterLists';
 import { appsScriptPost, isGuestSession } from './appsScriptApi';
+import { recordDataProblem, recordDataSuccess } from './dataHealth';
 
 // =============================================================
 // LIVE PAYEE LIST — fetched from the Apps Script backend action
@@ -62,15 +63,14 @@ export function refreshPayeeList(): Promise<void> {
   inflight = (async () => {
     try {
       const res = await appsScriptPost('getPayeeList', {});
-      if (!res.ok) return;
+      if (!res.ok) { recordDataProblem('payees', { seed: true, error: 'Payee backend unavailable' }); return; }
       const json = res.json;
       const clean = sanitizePayees(json?.payees ?? json?.data?.payees);
       if (clean) {
-        livePayees = clean;
+        livePayees = clean; recordDataSuccess('payees', clean.length);
         listeners.forEach((fn) => fn());
       }
-    } catch {
-      // Silent: the built-in fallback list stays in use.
+    } catch (err) { recordDataProblem('payees', { seed: true, error: err });
     } finally {
       inflight = null;
     }

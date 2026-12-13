@@ -24,6 +24,7 @@ import {
 } from '../data/initialData';
 import { syncLiveNsAndAaaHeadBudgets, getAaaHeadBudgetRows, isAaaBankAccount } from './headBalanceService';
 import { INITIAL_MASTER_VOUCHERS, MasterVoucher } from '../data/cashBookData';
+import { hasCache, overallDataHealth, recordDataProblem, recordDataSuccess } from './dataHealth';
 
 const GOOGLE_SHEET_CSV_URL =
   'https://docs.google.com/spreadsheets/d/1wU3zS6BSrCJuFqio8Az7sKkCcwuTOSeJ8GRW7FhCRls/export?format=csv&gid=240736415';
@@ -68,21 +69,21 @@ export async function fetchLiveHeadWiseOpeningBalances(): Promise<Record<string,
 
     if (!res || !res.ok) {
       console.warn('Failed to fetch live Account Heads from Google Sheet (HTTP response not ok).');
-      return liveMap;
+      recordDataProblem('head-openings', { hasCache: hasCache(STORAGE_KEY_LIVE_HEAD_OPENINGS), seed: true, error: 'Account Heads unavailable' }); return liveMap;
     }
 
     const text = await res.text();
     const match = text.match(/setResponse\((.*)\);/s);
     if (!match || !match[1]) {
       console.warn('Invalid JSONP structure received for Account Heads tab.');
-      return liveMap;
+      recordDataProblem('head-openings', { hasCache: hasCache(STORAGE_KEY_LIVE_HEAD_OPENINGS), seed: true, error: 'Account Heads unavailable' }); return liveMap;
     }
 
     const parsed = JSON.parse(match[1]);
     const rows = parsed?.table?.rows;
     if (!Array.isArray(rows) || rows.length === 0) {
       console.warn('No rows found in Account Heads tab response.');
-      return liveMap;
+      recordDataProblem('head-openings', { hasCache: hasCache(STORAGE_KEY_LIVE_HEAD_OPENINGS), seed: true, error: 'Account Heads unavailable' }); return liveMap;
     }
 
     const parseNum = (val: any): number => {
@@ -123,7 +124,7 @@ export async function fetchLiveHeadWiseOpeningBalances(): Promise<Record<string,
     console.warn('Error fetching live head-wise opening balances from Account Heads tab:', err);
   }
 
-  return liveMap;
+  if (Object.keys(liveMap).length) recordDataSuccess('head-openings', Object.keys(liveMap).length); else recordDataProblem('head-openings', { hasCache: hasCache(STORAGE_KEY_LIVE_HEAD_OPENINGS), seed: true, error: 'Account Heads unavailable' }); return liveMap;
 }
 
 export function applyLiveOpeningBalancesToAccounts(
@@ -376,19 +377,21 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[]): Promis
   changed: number;
   spotlight: string | null;
   latestTransactionTs: string | null;
+  success: boolean;
+  rowCount: number;
 }> {
   try {
     const gvizUrl =
       'https://docs.google.com/spreadsheets/d/1wU3zS6BSrCJuFqio8Az7sKkCcwuTOSeJ8GRW7FhCRls/gviz/tq?tqx=out:json';
     const res = await fetch(`${gvizUrl}&_t=${Date.now()}`);
-    if (!res.ok) return { changed: 0, spotlight: null, latestTransactionTs: null };
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     const match = text.match(/setResponse\((.*)\);/s);
-    if (!match || !match[1]) return { changed: 0, spotlight: null, latestTransactionTs: null };
+    if (!match || !match[1]) throw new Error('Invalid dashboard response');
 
     const data = JSON.parse(match[1]);
     const rows = data?.table?.rows;
-    if (!Array.isArray(rows)) return { changed: 0, spotlight: null, latestTransactionTs: null };
+    if (!Array.isArray(rows) || !rows.length) throw new Error('No dashboard rows');
 
     const cleanNum = (val: any): number => {
       if (val === null || val === undefined) return 0;
@@ -403,6 +406,7 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[]): Promis
     };
 
     let detectedChanges = 0;
+    let matchedRows = 0;
     let mostRecentChangedHead: string | null = null;
     let changedHeadMaxDate = 0;
     let extractedLatestTx: string | null = null;
@@ -419,6 +423,7 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[]): Promis
 
       const acc = accounts.find((a) => a.code === code);
       if (!acc) continue;
+      matchedRows++;
 
       const headDesc = c[2]?.v ? String(c[2].v).trim() : '';
       if (headDesc && headDesc.length > code.length) {
@@ -623,14 +628,12 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[]): Promis
       localStorage.setItem(STORAGE_KEY_LATEST_ACTIVITY_TS, extractedLatestTx);
     }
 
-    return {
-      changed: detectedChanges,
-      spotlight: mostRecentChangedHead,
-      latestTransactionTs: extractedLatestTx,
-    };
+    if (!matchedRows) throw new Error('No recognised dashboard heads');
+    recordDataSuccess('dashboard', matchedRows);
+    return { changed: detectedChanges, spotlight: mostRecentChangedHead, latestTransactionTs: extractedLatestTx, success: true, rowCount: matchedRows };
   } catch (err) {
-    console.warn('Direct Google Sheet fetch skipped:', err);
-    return { changed: 0, spotlight: null, latestTransactionTs: null };
+    recordDataProblem('dashboard', { hasCache: hasCache(STORAGE_KEY_ACCOUNTS, 'gvtiw_live_accounts_v3'), seed: true, error: err });
+    return { changed: 0, spotlight: null, latestTransactionTs: null, success: false, rowCount: 0 };
   }
 }
 
@@ -712,7 +715,7 @@ export async function fetchDashboardPayload(): Promise<DashboardResponse> {
   if (headOpeningMap && Object.keys(headOpeningMap).length > 0) {
     applyLiveOpeningBalancesToAccounts(accounts, headOpeningMap);
   }
-  saveAccountsStore(accounts);
+  if (syncResult.success || Object.keys(headOpeningMap).length) saveAccountsStore(accounts);
 
   let liveMasterVouchers: MasterVoucher[] = [];
   try {
@@ -735,14 +738,14 @@ export async function fetchDashboardPayload(): Promise<DashboardResponse> {
     financialYear: FINANCIAL_YEAR,
     developerWatermark: DEV_WATERMARK,
     version: SCRIPT_VERSION,
-    systemStatus: 'Live & Connected',
+    systemStatus: overallDataHealth().state === 'live' ? 'Live & Connected' : overallDataHealth().state === 'failed' ? 'Data Problem' : 'Some Data Not Live',
     autoSyncMinutes: 1,
-    lastSyncedAt: new Date().toISOString(), // live poll time
+    lastSyncedAt: overallDataHealth().lastSuccessAt || '',
     latestFinancialActivityTs, // authentic sheet transaction time
     latestChangedCode: spotlight,
     sourceSheetUrl: SOURCE_SHEET_URL,
     webAppUrl: WEB_APP_URL,
-    syncSource: 'Google Sheet Live',
+    syncSource: overallDataHealth().state === 'live' ? 'Google Sheet Live' : 'Institutional Baseline',
     accounts,
     categories,
     grandTotal,
@@ -1105,6 +1108,8 @@ export interface LiveReceiptEntry {
 export interface LiveCashBookFetchResult {
   receipts: Record<BankAccountKey, LiveReceiptEntry[]>;
   openingBalances: Record<BankAccountKey, number | null>;
+  failedBanks: BankAccountKey[];
+  rowCounts: Record<BankAccountKey, number>;
 }
 
 export async function fetchLiveReceiptsFromCashBooks(): Promise<LiveCashBookFetchResult> {
@@ -1152,6 +1157,8 @@ export async function fetchLiveReceiptsFromCashBooks(): Promise<LiveCashBookFetc
   };
 
   const bankKeys = Object.keys(CASHBOOK_SPREADSHEET_IDS) as BankAccountKey[];
+  const failedBanks: BankAccountKey[] = [];
+  const rowCounts = {} as Record<BankAccountKey, number>;
 
   await Promise.all(
     bankKeys.map(async (key) => {
@@ -1188,6 +1195,7 @@ export async function fetchLiveReceiptsFromCashBooks(): Promise<LiveCashBookFetc
             }));
           receiptsResult[key] = fallbackReceipts;
           openingBalancesResult[key] = null;
+          failedBanks.push(key);
           return;
         }
 
@@ -1195,6 +1203,7 @@ export async function fetchLiveReceiptsFromCashBooks(): Promise<LiveCashBookFetc
         const match = text.match(/setResponse\((.*)\);/s);
         if (!match || !match[1]) {
           openingBalancesResult[key] = null;
+          failedBanks.push(key);
           return;
         }
 
@@ -1202,6 +1211,7 @@ export async function fetchLiveReceiptsFromCashBooks(): Promise<LiveCashBookFetc
         const rows = parsed?.table?.rows;
         if (!Array.isArray(rows)) {
           openingBalancesResult[key] = null;
+          failedBanks.push(key);
           return;
         }
 
@@ -1278,6 +1288,7 @@ export async function fetchLiveReceiptsFromCashBooks(): Promise<LiveCashBookFetc
         }
 
         receiptsResult[key] = entries;
+        rowCounts[key] = rows.length;
       } catch {
         // If any GViz request fails or fails to parse, gracefully fall back to initial receipt entries
         const fallbackReceipts = (INITIAL_CASHBOOK_STATES[key]?.entries || [])
@@ -1294,11 +1305,12 @@ export async function fetchLiveReceiptsFromCashBooks(): Promise<LiveCashBookFetc
           }));
         receiptsResult[key] = fallbackReceipts;
         openingBalancesResult[key] = null;
+        if (!failedBanks.includes(key)) failedBanks.push(key);
       }
     })
   );
 
-  return { receipts: receiptsResult, openingBalances: openingBalancesResult };
+  return { receipts: receiptsResult, openingBalances: openingBalancesResult, failedBanks, rowCounts };
 }
 
 export const STORAGE_KEY_LIVE_CASHBOOKS = 'gvtiw_live_cashbook_states_v3';
@@ -1312,6 +1324,7 @@ export async function fetchLiveCashBookFromGoogleSheet(): Promise<{
   totalVouchers: number;
   message: string;
   syncTimestamp: string;
+  partial?: boolean;
 }> {
   try {
     const res = await fetch(`${LIVE_VOUCHERS_GVIZ_URL}&_t=${Date.now()}`);
@@ -1402,6 +1415,7 @@ export async function fetchLiveCashBookFromGoogleSheet(): Promise<{
       } catch {}
     }
 
+    recordDataSuccess('vouchers', activeVouchers.length);
     // Persist live synchronized vouchers to local cache and notify active UI modules
     try {
       localStorage.setItem(STORAGE_KEY_LIVE_VOUCHERS, JSON.stringify(activeVouchers));
@@ -1424,7 +1438,7 @@ export async function fetchLiveCashBookFromGoogleSheet(): Promise<{
     );
 
     // 1. Fetch authentic receipts & live K3 opening balances from all 6 bank cashbook sheets
-    const { receipts: liveReceiptsMap, openingBalances: liveOpeningBalances } =
+    const { receipts: liveReceiptsMap, openingBalances: liveOpeningBalances, failedBanks, rowCounts } =
       await fetchLiveReceiptsFromCashBooks();
 
     // Cache of last successfully-synced states for fallback
@@ -1652,12 +1666,18 @@ export async function fetchLiveCashBookFromGoogleSheet(): Promise<{
       state.reconciledBankBalance = Math.round(bal * 100) / 100;
     }
 
+    for (const key of Object.keys(newStates) as BankAccountKey[]) {
+      if (failedBanks.includes(key)) {
+        if (lastSyncedStates?.[key]) newStates[key] = lastSyncedStates[key];
+        recordDataProblem(`cashbook-${key}`, { hasCache: !!lastSyncedStates?.[key], seed: true, error: 'CashBook sheet unavailable' });
+      } else recordDataSuccess(`cashbook-${key}`, rowCounts[key] ?? newStates[key].entries.length);
+    }
     const nowStr = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     try {
       localStorage.setItem(STORAGE_KEY_LIVE_CASHBOOKS, JSON.stringify(newStates));
       localStorage.setItem('gvtiw_live_cashbooks_v3', JSON.stringify(newStates));
       localStorage.setItem(STORAGE_KEY_LIVE_VOUCHERS, JSON.stringify(parsedVouchers));
-      localStorage.setItem(STORAGE_KEY_LIVE_SYNC_TS, nowStr);
+      if (!failedBanks.length) localStorage.setItem(STORAGE_KEY_LIVE_SYNC_TS, nowStr);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('gvtiw_cashbooks_updated'));
       }
@@ -1668,18 +1688,16 @@ export async function fetchLiveCashBookFromGoogleSheet(): Promise<{
       cashBookStates: newStates,
       vouchers: parsedVouchers,
       totalVouchers: parsedVouchers.length,
-      message: `Successfully synchronized ${parsedVouchers.length} vouchers from live Google Sheet.`,
-      syncTimestamp: nowStr,
+      message: failedBanks.length ? `Vouchers live; ${failedBanks.join(', ')} CashBook kept at last good data.` : `Successfully synchronized ${parsedVouchers.length} vouchers from live Google Sheet.`,
+      syncTimestamp: failedBanks.length ? (localStorage.getItem(STORAGE_KEY_LIVE_SYNC_TS) || '') : nowStr,
+      partial: failedBanks.length > 0,
     };
   } catch (err: any) {
-    return {
-      success: false,
-      cashBookStates: INITIAL_CASHBOOK_STATES,
-      vouchers: INITIAL_MASTER_VOUCHERS,
-      totalVouchers: INITIAL_MASTER_VOUCHERS.length,
-      message: err?.message || 'Failed to fetch live Google Sheet data',
-      syncTimestamp: '',
-    };
+    let cachedStates: any = null; let cachedVouchers: any = null;
+    try { cachedStates = JSON.parse(localStorage.getItem(STORAGE_KEY_LIVE_CASHBOOKS) || 'null'); cachedVouchers = JSON.parse(localStorage.getItem(STORAGE_KEY_LIVE_VOUCHERS) || 'null'); } catch {}
+    recordDataProblem('vouchers', { hasCache: Array.isArray(cachedVouchers), seed: true, error: err });
+    (Object.keys(INITIAL_CASHBOOK_STATES) as BankAccountKey[]).forEach((key) => recordDataProblem(`cashbook-${key}`, { hasCache: !!cachedStates?.[key], seed: true, error: 'Voucher feed unavailable' }));
+    return { success: false, partial: true, cashBookStates: cachedStates || INITIAL_CASHBOOK_STATES, vouchers: Array.isArray(cachedVouchers) ? cachedVouchers : INITIAL_MASTER_VOUCHERS, totalVouchers: Array.isArray(cachedVouchers) ? cachedVouchers.length : INITIAL_MASTER_VOUCHERS.length, message: err?.message || 'Failed to fetch live Google Sheet data', syncTimestamp: localStorage.getItem(STORAGE_KEY_LIVE_SYNC_TS) || '' };
   }
 }
 

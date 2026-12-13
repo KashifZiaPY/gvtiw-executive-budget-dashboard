@@ -21,6 +21,8 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { exportNsOwnWorkingExcel } from '../lib/excelExportEngine';
+import { dataHealthWarning, getDataHealth, markDataSeed, recordDataProblem, recordDataSuccess } from '../lib/dataHealth';
+import { DataHealthBanner } from './DataHealthPanel';
 import rawData from '../data/nsOwnReportData.json';
 
 export interface NsOwnReportProps {
@@ -148,7 +150,8 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
   const rangeDates = useDateRangeGuard(customStartDate, setCustomStartDate, customEndDate, setCustomEndDate);
 
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [lastRefreshed, setLastRefreshed] = useState<string>(() => formatTimestamp(new Date()));
+  const [lastRefreshed, setLastRefreshed] = useState<string>(() => { const h = getDataHealth().find((x) => x.id === 'ns-own'); return h?.lastSuccessAt ? formatTimestamp(new Date(h.lastSuccessAt)) : 'Not live — built-in fallback'; });
+  useEffect(() => { markDataSeed('ns-own', (rawData as string[][]).length); }, []);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -255,11 +258,11 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
       }
 
       if (parsedRows.length > 10) {
-        setRows(parsedRows);
+        setRows(parsedRows); recordDataSuccess('ns-own', parsedRows.length);
         setLastRefreshed(formatTimestamp(new Date()));
       }
     } catch (err) {
-      console.error('Failed to sync live Google Sheet data, using cached baseline', err);
+      recordDataProblem('ns-own', { seed: true, error: err });
     } finally {
       setIsRefreshing(false);
     }
@@ -1216,7 +1219,7 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
               <div class="meta-label">
                 <strong>Period / Filter:</strong> ${activePeriodDescription} &nbsp;|&nbsp; 
                 <strong>Report Generated on:</strong> ${reportGenTime} &nbsp;|&nbsp; 
-                <strong>Data Synced:</strong> ${lastRefreshed}
+                ${dataHealthWarning(['ns-own']) ? `<div style="border:2px solid #b45309;background:#fffbeb;padding:8px;font-weight:800">${dataHealthWarning(['ns-own'])}</div>` : ''}<strong>Data status:</strong> ${lastRefreshed}
               </div>
             </td>
             <td style="width: 75px; text-align: right;">
@@ -1462,6 +1465,7 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
         darkMode ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900 shadow-sm'
       } ${isFullscreen ? 'fixed inset-0 z-50 overflow-y-auto p-6 rounded-none m-0' : 'p-4 sm:p-6'}`}
     >
+      <DataHealthBanner ids={['ns-own']} />
       {/* 1. TOP HEADER & ACTION CONTROLS */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
         <div>
@@ -2362,7 +2366,7 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
       <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-600 dark:text-slate-400 gap-3">
         <div className="flex items-center gap-2 font-mono text-[11px]">
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span>Synchronized live with official TEVTA GID: 1689777979 • Status: Synced on {lastRefreshed}</span>
+          <span>NS & OWN source status: {lastRefreshed}</span>
         </div>
         <div className="text-[11px] font-mono text-slate-500">
           <span>Active Period: {activePeriodDescription}</span>

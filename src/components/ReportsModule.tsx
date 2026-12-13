@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { withDataWarning } from '../lib/dataHealth';
 import {
   INITIAL_MASTER_VOUCHERS,
   INITIAL_CASHBOOK_STATES,
@@ -765,7 +766,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     });
 
     printWin.document.open();
-    printWin.document.write(html);
+    printWin.document.write(withDataWarning(html));
     printWin.document.close();
     setTimeout(() => {
       printWin.focus();
@@ -790,7 +791,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
         customTevtaLogo,
       });
       printWin.document.open();
-      printWin.document.write(html);
+      printWin.document.write(withDataWarning(html));
       printWin.document.close();
       setTimeout(() => {
         printWin.focus();
@@ -884,7 +885,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     });
 
     printWin.document.open();
-    printWin.document.write(html);
+    printWin.document.write(withDataWarning(html));
     printWin.document.close();
     setTimeout(() => {
       printWin.focus();
@@ -1357,7 +1358,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     `;
 
     printWin.document.open();
-    printWin.document.write(html);
+    printWin.document.write(withDataWarning(html));
     printWin.document.close();
     setTimeout(() => {
       printWin.focus();

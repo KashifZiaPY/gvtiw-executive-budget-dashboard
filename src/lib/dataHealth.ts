@@ -1,0 +1,74 @@
+// Truthful data-source status. Metadata only: no figures or personal data.
+export type DataSourceState = 'live' | 'stale' | 'failed' | 'seed';
+export interface DataSourceHealth {
+  id: string; label: string; required: boolean; state: DataSourceState;
+  lastSuccessAt: string | null; lastAttemptAt: string | null;
+  rowCount: number | null; message: string;
+}
+const DEFS = [
+  ['dashboard', 'Dashboard summary', true], ['head-openings', 'Head openings', true],
+  ['ns-heads', 'NS head budgets', true], ['aaa-heads', 'AAA head budgets', true],
+  ['vouchers', 'Vouchers', true], ['cashbook-NS', 'NS CashBook', true],
+  ['cashbook-PF', 'PF CashBook', true], ['cashbook-FC', 'FC CashBook', true],
+  ['cashbook-SEC', 'SEC CashBook', true], ['cashbook-SC', 'SC CashBook', true],
+  ['cashbook-AA', 'AAA CashBook', true], ['ns-own', 'NS & OWN', false],
+  ['tfc', 'BOP Fee Challans (TFC)', false], ['payees', 'Payee list', false],
+] as const;
+const KEY = 'gvtiw_live_data_health_v1';
+export const DATA_HEALTH_EVENT = 'gvtiw_data_health_updated';
+type Saved = Record<string, Partial<DataSourceHealth>>;
+function saved(): Saved { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { return {}; } }
+function persist(all: DataSourceHealth[]) {
+  try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(all.map((s) => [s.id, s])))); } catch {}
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(DATA_HEALTH_EVENT));
+}
+export function getDataHealth(): DataSourceHealth[] {
+  const old = saved();
+  return DEFS.map(([id, label, required]) => ({
+    id, label, required, state: 'seed', lastSuccessAt: null, lastAttemptAt: null,
+    rowCount: null, message: required ? 'Not checked yet' : 'Not opened yet', ...old[id],
+  } as DataSourceHealth));
+}
+function update(id: string, patch: Partial<DataSourceHealth>) {
+  const all = getDataHealth().map((s) => s.id === id ? { ...s, ...patch } : s); persist(all);
+}
+export function recordDataSuccess(id: string, rowCount: number | null = null) {
+  const now = new Date().toISOString();
+  update(id, { state: 'live', lastSuccessAt: now, lastAttemptAt: now, rowCount, message: 'Live' });
+}
+export function recordDataProblem(id: string, opts: { hasCache?: boolean; seed?: boolean; rowCount?: number | null; error?: unknown } = {}) {
+  const prev = getDataHealth().find((s) => s.id === id);
+  const state: DataSourceState = opts.hasCache ? 'stale' : opts.seed ? 'seed' : 'failed';
+  const detail = opts.error instanceof Error ? opts.error.message : typeof opts.error === 'string' ? opts.error : '';
+  update(id, { state, lastAttemptAt: new Date().toISOString(), rowCount: opts.rowCount ?? prev?.rowCount ?? null,
+    message: state === 'stale' ? 'Refresh failed — last good data kept' : state === 'seed' ? 'Built-in fallback data' : 'Data could not be loaded',
+    ...(detail ? { message: `${state === 'stale' ? 'Refresh failed — last good data kept' : state === 'seed' ? 'Built-in fallback data' : 'Data could not be loaded'} (${detail.slice(0, 90)})` } : {}) });
+}
+export function markDataSeed(id: string, rowCount: number | null = null, message = 'Built-in fallback data') {
+  update(id, { state: 'seed', rowCount, message });
+}
+export function overallDataHealth(all = getDataHealth()) {
+  const required = all.filter((s) => s.required), bad = required.filter((s) => s.state !== 'live');
+  const optionalBad = all.filter((s) => !s.required && s.state !== 'live' && s.lastAttemptAt);
+  const successTimes = required.map((s) => s.lastSuccessAt).filter(Boolean) as string[];
+  return {
+    state: bad.some((s) => s.state === 'failed') ? 'failed' : bad.length ? 'stale' : 'live',
+    bad, optionalBad,
+    lastSuccessAt: successTimes.length ? successTimes.sort()[0] : null,
+    label: bad.some((s) => s.state === 'failed') ? 'Data problem' : bad.length ? 'Some data is not live' : optionalBad.length ? 'Live • optional data not live' : 'Connected & Live',
+  } as const;
+}
+export function dataHealthWarning(ids?: string[]): string {
+  const all = getDataHealth().filter((s) => (!ids || ids.includes(s.id)) && s.state !== 'live' && (s.required || s.lastAttemptAt || ids));
+  if (!all.length) return '';
+  return `DATA WARNING — NOT FULLY LIVE: ${all.map((s) => `${s.label}: ${s.state.toUpperCase()}${s.lastSuccessAt ? `, last good ${new Date(s.lastSuccessAt).toLocaleString('en-GB')}` : ', no successful live load recorded'}`).join('; ')}`;
+}
+export function hasCache(...keys: string[]): boolean {
+  try { return keys.some((k) => !!localStorage.getItem(k)); } catch { return false; }
+}
+
+export function withDataWarning(html: string, ids?: string[]): string {
+  const warning = dataHealthWarning(ids); if (!warning) return html;
+  const banner = `<div style="border:2px solid #b45309;background:#fffbeb;color:#451a03;padding:8px;margin:8px 0;font:800 12px Arial">${warning}</div>`;
+  return /<body[^>]*>/i.test(html) ? html.replace(/<body[^>]*>/i, (m) => m + banner) : banner + html;
+}

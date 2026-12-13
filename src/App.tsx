@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { DashboardResponse, CategoryType } from './types';
 import { exportToCSV } from './lib/formatters';
 import { exportBudgetMatrixExcel } from './lib/excelExportEngine';
@@ -29,6 +29,9 @@ import { fetchDashboardPayload } from './lib/apiEngine';
 import { clearSensitiveCachesOnLock, purgeStoredAppsScriptEndpoint } from './lib/appsScriptApi';
 import { resetPayeeListCache } from './lib/payeeList';
 import { resetPaymentEvidenceCache } from './lib/paymentEvidence';
+import { DataHealthBanner } from './components/DataHealthPanel';
+import { overallDataHealth } from './lib/dataHealth';
+import { resetHeadBudgetMemory } from './lib/headBalanceService';
 
 export type ActiveModuleTab = 'DASHBOARD' | 'CASHBOOK' | 'VOUCHERS' | 'REPORTS' | 'ADMIN';
 
@@ -242,6 +245,7 @@ export default function App() {
     clearSensitiveCachesOnLock();
     resetPayeeListCache();
     resetPaymentEvidenceCache();
+    resetHeadBudgetMemory();
     setData(null);
     setError(null);
     setLoading(true);
@@ -252,18 +256,23 @@ export default function App() {
   const isAdmin = isUnlocked && sessionRole === 'admin';
 
   // Fetch Dashboard State from High-Performance Backend or Autonomous Engine
+  const pollRef = useRef({ sequence: 0, inFlight: false, failures: 0, nextAt: 0 });
   const fetchDashboardData = useCallback(async (isSilent = false) => {
+    if (isSilent && (pollRef.current.inFlight || document.hidden || Date.now() < pollRef.current.nextAt)) return;
+    const sequence = ++pollRef.current.sequence; pollRef.current.inFlight = true;
     if (!isSilent) setIsRefreshing(true);
     try {
       const json = await fetchDashboardPayload();
+      if (sequence !== pollRef.current.sequence) return;
       setData(json);
       setError(null);
+      if (overallDataHealth().state === 'live') { pollRef.current.failures = 0; pollRef.current.nextAt = 0; }
+      else { pollRef.current.failures++; pollRef.current.nextAt = Date.now() + Math.min(300000, 20000 * 2 ** pollRef.current.failures); }
     } catch (err: any) {
       console.error('Error fetching dashboard:', err);
       setError(err.message || 'Error loading financial ledger');
     } finally {
-      setLoading(false);
-      setIsRefreshing(false);
+      if (sequence === pollRef.current.sequence) { pollRef.current.inFlight = false; setLoading(false); setIsRefreshing(false); }
     }
   }, []);
 
@@ -482,6 +491,7 @@ export default function App() {
       {/* ------------------------------------------------------------- */}
       {/* MAIN ACTIVE MODULE CANVAS                                      */}
       {/* ------------------------------------------------------------- */}
+      <DataHealthBanner />
       <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-8 py-5 space-y-6">
         {activeModule === 'DASHBOARD' && (
           <>

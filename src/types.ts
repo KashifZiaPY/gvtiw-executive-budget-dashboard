@@ -96,7 +96,7 @@ export interface DashboardResponse {
   financialYear: string;
   developerWatermark: string;
   version: string;
-  systemStatus: 'Live & Connected' | 'Syncing' | 'Paused';
+  systemStatus: 'Live & Connected' | 'Syncing' | 'Paused' | 'Some Data Not Live' | 'Data Problem';
   autoSyncMinutes: number;
   lastSyncedAt: string;
   latestFinancialActivityTs: string;

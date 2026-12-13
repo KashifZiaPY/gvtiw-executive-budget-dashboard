@@ -21,6 +21,7 @@ import {
   INSTITUTIONAL_BANK_ACCOUNTS,
 } from '../data/cashBookData';
 import { INITIAL_ACCOUNTS } from '../data/initialData';
+import { hasCache, recordDataProblem, recordDataSuccess } from './dataHealth';
 
 export interface HeadBudgetRow {
   sheetRow: number;
@@ -87,6 +88,7 @@ export const AAA_BASELINE_HEADS: HeadBudgetRow[] = unpackRawRows(AAA_RAW_BASELIN
 // In-memory runtime caches
 let memoryNsRows: HeadBudgetRow[] | null = null;
 let memoryAaaRows: HeadBudgetRow[] | null = null;
+export function resetHeadBudgetMemory() { memoryNsRows = null; memoryAaaRows = null; }
 
 export function isNsBankAccount(bank?: string): boolean {
   if (!bank) return false;
@@ -295,13 +297,13 @@ export async function fetchLiveHeadBudgets(gid: string): Promise<HeadBudgetRow[]
   }
 
   if (!csvText) {
-    console.warn('Could not fetch live CSV for sheet gid=' + gid);
+    recordDataProblem(gid === AAA_SHEET_GID ? 'aaa-heads' : 'ns-heads', { hasCache: hasCache(gid === AAA_SHEET_GID ? STORAGE_KEY_AAA_HEADS : STORAGE_KEY_NS_HEADS), seed: true, error: 'Head budget sheet unavailable' });
     return gid === AAA_SHEET_GID ? getAaaHeadBudgetRows() : getNsHeadBudgetRows();
   }
 
   const rows = parseCsvRows(csvText);
   if (!rows || rows.length < 6) {
-    console.warn('Empty or short CSV returned for sheet gid=' + gid);
+    recordDataProblem(gid === AAA_SHEET_GID ? 'aaa-heads' : 'ns-heads', { hasCache: hasCache(gid === AAA_SHEET_GID ? STORAGE_KEY_AAA_HEADS : STORAGE_KEY_NS_HEADS), seed: true, error: 'Empty head budget response' });
     return gid === AAA_SHEET_GID ? getAaaHeadBudgetRows() : getNsHeadBudgetRows();
   }
 
@@ -339,6 +341,7 @@ export async function fetchLiveHeadBudgets(gid: string): Promise<HeadBudgetRow[]
         localStorage.setItem(STORAGE_KEY_AAA_HEADS, JSON.stringify(resultRows));
       } catch {}
     }
+    recordDataSuccess(gid === AAA_SHEET_GID ? 'aaa-heads' : 'ns-heads', resultRows.length);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('gvtiw_head_budgets_updated', { detail: { gid } }));
     }

@@ -1,3 +1,4 @@
+import { dataHealthWarning } from './dataHealth';
 /**
  * Formatting and helper utilities aligned with GVTIW Executive Budget Dashboard standards.
  */
@@ -243,7 +244,8 @@ export function toIsoDate(d: string | Date | number | null | undefined): string 
  * correctly.
  */
 export function downloadCSVContent(content: string, filename: string): void {
-  const blob = new Blob(['\uFEFF', content], { type: 'text/csv;charset=utf-8;' });
+  const warning = dataHealthWarning();
+  const blob = new Blob(['\uFEFF', warning ? `"${warning.replace(/"/g, '""')}"\n` + content : content], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);

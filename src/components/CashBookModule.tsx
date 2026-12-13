@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { withDataWarning } from '../lib/dataHealth';
 import { useDateRangeGuard, DateFieldError } from '../lib/dateFieldGuard';
 import {
   BankAccountKey,
@@ -1019,7 +1020,7 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
     `;
 
     printWindow.document.open();
-    printWindow.document.write(htmlContent);
+    printWindow.document.write(withDataWarning(htmlContent));
     printWindow.document.close();
     setTimeout(() => {
       printWindow.focus();

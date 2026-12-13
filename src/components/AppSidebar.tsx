@@ -7,6 +7,8 @@
  * styling; darkMode only switches the sidebar's own palette.
  */
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { useDataHealth } from './DataHealthPanel';
+import { overallDataHealth } from '../lib/dataHealth';
 import {
   LayoutDashboard,
   BookOpen,
@@ -126,6 +128,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   }, [activeModule, activeReportTab]);
   // Right-flipping flyout for collapsed (icons-only) mode.
   const [flyoutOpen, setFlyoutOpen] = useState(false);
+  const dataHealthLabel = overallDataHealth(useDataHealth()).label;
 
   // Collapsible section labels.
   const [closedSections, setClosedSections] = useState<Record<string, boolean>>({});
@@ -569,7 +572,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
               <span className="sb-user-sub block text-[10.5px] mt-px">Institute 33028</span>
               <span className="flex items-center gap-1.5 mt-1">
                 <span className="sb-pulse-dot" />
-                <span className="sb-live-text text-[10px] font-semibold tracking-[0.04em]">Connected &amp; Live</span>
+                <span className="sb-live-text text-[10px] font-semibold tracking-[0.04em]">{dataHealthLabel}</span>
                 <span className="sb-commit-sha text-[10px] font-medium">({__APP_COMMIT_SHA__})</span>
               </span>
             </span>

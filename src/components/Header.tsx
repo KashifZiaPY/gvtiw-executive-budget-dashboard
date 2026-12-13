@@ -5,7 +5,7 @@
  * styling. Every prop, handler, conditional, timestamp formatter and the
  * auto-sync timer contract is unchanged from the previous version.
  */
-import React from 'react';
+import React, { useState } from 'react';
 import {
   RefreshCw,
   Moon,
@@ -20,6 +20,8 @@ import {
 import { DashboardResponse } from '../types';
 import { format12HourDate } from '../lib/formatters';
 import { DEFAULT_GVTIW_LOGO, DEFAULT_TEVTA_LOGO } from '../data/initialData';
+import { DataHealthPanel, useDataHealth } from './DataHealthPanel';
+import { overallDataHealth } from '../lib/dataHealth';
 
 interface HeaderProps {
   data: DashboardResponse;
@@ -58,6 +60,8 @@ export const Header: React.FC<HeaderProps> = ({
   activeModule = 'DASHBOARD',
   syncStatus = 'connected',
 }) => {
+  const [healthOpen, setHealthOpen] = useState(false);
+  const health = overallDataHealth(useDataHealth());
   return (
     <header id="app-header" className={`hdr-shell w-full ${darkMode ? 'hdr-dark' : ''}`}>
       {/* ------------------------------------------------------------- */}
@@ -130,23 +134,17 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Left: System Status, Live Auto-Sync, Sync Now & Latest Activity */}
           <div className="hdr-chips">
             {/* Live Indicator */}
-            {syncStatus === 'failed' ? (
-              <span className="hdr-chip hdr-failed">
-                <span className="hdr-pulse-dot" aria-hidden="true" />
-                <strong>Sync Failed</strong>
-              </span>
-            ) : (
-              <span className="hdr-chip" id="chip-sync-status">
-                <span className="hdr-pulse-dot" aria-hidden="true" />
-                <strong>System Status: Connected &amp; Live</strong>
-              </span>
-            )}
+            <button type="button" onClick={() => setHealthOpen(true)} className={`hdr-chip ${health.state === 'live' && syncStatus !== 'failed' ? '' : 'hdr-failed'}`} id="chip-sync-status" title="Open data health">
+              <span className="hdr-pulse-dot" aria-hidden="true" />
+              <strong>{syncStatus === 'failed' ? 'Sync Failed' : `System Status: ${health.label}`}</strong>
+            </button>
+            <DataHealthPanel open={healthOpen} onClose={() => setHealthOpen(false)} />
 
             {/* Auto-Sync timestamp */}
             <span className="hdr-chip">
               <Clock />
-              <span className="hdr-lbl">Auto-Synced:</span>
-              <span className="font-mono">{format12HourDate(data.lastSyncedAt, true)}</span>
+              <span className="hdr-lbl">Last good sync:</span>
+              <span className="font-mono">{data.lastSyncedAt ? format12HourDate(data.lastSyncedAt, true) : 'Not recorded'}</span>
             </span>
 
             {/* Sync Now Button */}
