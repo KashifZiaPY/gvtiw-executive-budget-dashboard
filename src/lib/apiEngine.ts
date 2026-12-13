@@ -24,7 +24,7 @@ import {
 } from '../data/initialData';
 import { syncLiveNsAndAaaHeadBudgets, getAaaHeadBudgetRows, isAaaBankAccount } from './headBalanceService';
 import { INITIAL_MASTER_VOUCHERS, MasterVoucher } from '../data/cashBookData';
-import { hasCache, overallDataHealth, recordDataProblem, recordDataSuccess } from './dataHealth';
+import { getDataHealth, hasCache, overallDataHealth, recordDataProblem, recordDataSuccess } from './dataHealth';
 
 const GOOGLE_SHEET_CSV_URL =
   'https://docs.google.com/spreadsheets/d/1wU3zS6BSrCJuFqio8Az7sKkCcwuTOSeJ8GRW7FhCRls/export?format=csv&gid=240736415';
@@ -373,6 +373,30 @@ export function computeAggregations(accounts: AccountHead[]) {
   return { categories, grandTotal, aaaMemo };
 }
 
+
+// The Dashboard sheet combines NS + AAA for these three utility heads only.
+// Audit rule: subtract the CURRENT exact AAA voucher gross on every sync —
+// never a fixed historical amount (stale fixed sums leaked later AAA
+// vouchers into NS, proven 2026-12-13).
+export const NS_AAA_UTILITY_CODES = ['A03202', 'A03302', 'A03303'] as const;
+const EXACT_AAA_BANKS = new Set(['AA', 'AAA', 'PAYMENT OF AAA FOR 2026-2027']);
+export function aaaUtilityVoucherTotals(vouchers: { bankAccount?: string; accountHead?: string; billAmountGross?: number }[]): Record<string, number> {
+  const cents: Record<string, number> = { A03202: 0, A03302: 0, A03303: 0 };
+  for (const v of vouchers) {
+    const bank = (v.bankAccount || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    if (!EXACT_AAA_BANKS.has(bank)) continue;
+    const head = (v.accountHead || '').trim().toUpperCase();
+    const code = NS_AAA_UTILITY_CODES.find((c) => head === c || head.startsWith(`${c}-`));
+    if (code && Number.isFinite(v.billAmountGross)) cents[code] += Math.round((v.billAmountGross || 0) * 100);
+  }
+  return Object.fromEntries(Object.entries(cents).map(([k, v]) => [k, v / 100]));
+}
+/** Pure NS payments, or null when AAA exceeds the sheet (mismatch — never floored away). */
+export function nsUtilityPayments(sheetCombined: number, aaaGross: number): number | null {
+  const ns = Math.round((sheetCombined - aaaGross) * 100) / 100;
+  return ns < 0 ? null : ns;
+}
+
 export async function syncDirectFromGoogleSheet(accounts: AccountHead[]): Promise<{
   changed: number;
   spotlight: string | null;
@@ -404,6 +428,18 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[]): Promis
       const n = parseFloat(s);
       return isNaN(n) ? 0 : n;
     };
+
+    // Vouchers sync before the Dashboard in fetchDashboardPayload. Only a
+    // live voucher feed may separate AAA from NS; otherwise the three heads
+    // keep their last-good values under the loud Data Health warning.
+    let aaaUtility: Record<string, number> | null = null;
+    let utilityProblem = '';
+    try {
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY_LIVE_VOUCHERS) || 'null');
+      if (getDataHealth().find((x) => x.id === 'vouchers')?.state === 'live' && Array.isArray(parsed)) {
+        aaaUtility = aaaUtilityVoucherTotals(parsed);
+      } else utilityProblem = 'NS utility heads kept at last good data — vouchers not live';
+    } catch { utilityProblem = 'NS utility heads kept at last good data — vouchers unreadable'; }
 
     let detectedChanges = 0;
     let matchedRows = 0;
@@ -454,17 +490,13 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[]): Promis
       const rawReceipts = cleanNum(c[5]?.v);
       const newReceipts = acc.category === 'Non Salary' ? 0 : rawReceipts;
       let newPayments = cleanNum(c[6]?.v);
-      if (acc.category === 'Non Salary') {
-        if (code === 'A03303') {
-          // Electricity: 334,211 in Google Sheet includes 244,365 AAA payments. Pure NS payment is 89,846.
-          newPayments = Math.max(0, newPayments - 244365);
-        } else if (code === 'A03202') {
-          // Telephone: 16,270 in Google Sheet was an AAA payment. Pure NS payment is 0.
-          newPayments = Math.max(0, newPayments - 16270);
-        } else if (code === 'A03302') {
-          // Water Charges: 7,880 in Google Sheet was an AAA payment (Voucher 49, AA-SEP26-002 to WASA). Pure NS payment is 0.
-          newPayments = Math.max(0, newPayments - 7880);
+      if (acc.category === 'Non Salary' && (NS_AAA_UTILITY_CODES as readonly string[]).includes(code)) {
+        const ns = aaaUtility ? nsUtilityPayments(newPayments, aaaUtility[code]) : null;
+        if (ns === null) {
+          if (aaaUtility) utilityProblem = `${code} AAA vouchers exceed Dashboard sheet — head kept at last good data`;
+          continue; // preserve last-good head; never fixed, zero or floored
         }
+        newPayments = ns;
       }
       const newBalance = acc.category === 'Non Salary'
         ? (newOpening + newReappr + newReceipts - newPayments)
@@ -629,7 +661,8 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[]): Promis
     }
 
     if (!matchedRows) throw new Error('No recognised dashboard heads');
-    recordDataSuccess('dashboard', matchedRows);
+    if (utilityProblem) recordDataProblem('dashboard', { hasCache: true, rowCount: matchedRows, error: utilityProblem });
+    else recordDataSuccess('dashboard', matchedRows);
     return { changed: detectedChanges, spotlight: mostRecentChangedHead, latestTransactionTs: extractedLatestTx, success: true, rowCount: matchedRows };
   } catch (err) {
     recordDataProblem('dashboard', { hasCache: hasCache(STORAGE_KEY_ACCOUNTS, 'gvtiw_live_accounts_v3'), seed: true, error: err });
