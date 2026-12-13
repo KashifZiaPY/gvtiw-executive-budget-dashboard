@@ -33,8 +33,6 @@ import {
   FileSpreadsheet,
   HelpCircle,
   PlusCircle,
-  Copy,
-  Check,
   ChevronDown,
   ChevronUp,
   Info,
@@ -68,7 +66,7 @@ import { BankChargeModal, isBankChargeVoucher, BankChargeSavePayload } from './B
 import { AnimatedSplashLogos } from './AnimatedSplashLogos';
 import { formatPKR, toIsoDate, formatPakistaniDate } from '../lib/formatters';
 import { notifySyncStatus, formatSaveErrorMessage, formatDeleteErrorMessage } from '../lib/voucherSync';
-import { OFFICIAL_GOOGLE_APPS_SCRIPT_V315 } from '../data/googleAppsScriptCode';
+import { appsScriptPost, pingAppsScriptEndpoint, APPS_SCRIPT_ENDPOINT } from '../lib/appsScriptApi';
 
 interface AdminHubModuleProps {
   darkMode: boolean;
@@ -81,9 +79,6 @@ interface AdminHubModuleProps {
   storedPin?: string;
   setStoredPin?: (pin: string) => void;
 }
-
-const DEFAULT_WEB_APP_EXEC_URL =
-  'https://script.google.com/macros/s/AKfycbzUIXvBBY_rGOiDLLz5cR11mxpgVtdq8Wf4bYcUZ6e1R4VhyeUfN2t_EtGDsPd5jrcP/exec';
 
 interface AuditLogEntry {
   id: string;
@@ -140,9 +135,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
     if (setStoredPinProp) setStoredPinProp(val);
   };
   const [isPinSettingsOpen, setIsPinSettingsOpen] = useState(false);
-  const [newPin, setNewPin] = useState('');
-  const [confirmNewPin, setConfirmNewPin] = useState('');
-  const [pinChangeMsg, setPinChangeMsg] = useState<string | null>(null);
 
   // -------------------------------------------------------------
   // 2. WORKSPACE NAVIGATION
@@ -152,15 +144,10 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
   // -------------------------------------------------------------
   // 3. CLOUD BACKEND ENDPOINT & DIAGNOSTICS
   // -------------------------------------------------------------
-  const [webAppUrl, setWebAppUrl] = useState<string>(() => {
-    return localStorage.getItem('gvtiw_admin_web_app_url') || DEFAULT_WEB_APP_EXEC_URL;
-  });
-  const [isEndpointSettingsOpen, setIsEndpointSettingsOpen] = useState(false);
-  const [tempEndpointUrl, setTempEndpointUrl] = useState(webAppUrl);
-  const [isTestingConn, setIsTestingConn] = useState(false);
+  // Fixed, known endpoint from the shared client — no UI or storage
+  // override exists any more (older stored overrides are purged).
+  const webAppUrl = APPS_SCRIPT_ENDPOINT;
   const [connTestStatus, setConnTestStatus] = useState<string | null>(null);
-  const [isCopiedScript, setIsCopiedScript] = useState(false);
-  const [isScriptViewerOpen, setIsScriptViewerOpen] = useState(false);
 
   // -------------------------------------------------------------
   // 4. VOUCHER REGISTRY & LIFO STATE
@@ -367,97 +354,30 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
     };
   });
 
-  const fetchServerBackupStatus = async (
-    manualTrigger: boolean = false,
-    overrideUrl?: string
-  ): Promise<boolean> => {
-    const activeUrl = (
-      overrideUrl ||
-      webAppUrl ||
-      localStorage.getItem('gvtiw_admin_web_app_url') ||
-      ''
-    ).trim();
-    if (!activeUrl) {
-      if (manualTrigger) {
-        setPopupModal({
-          isOpen: true,
-          type: 'warning',
-          title: 'Missing Web App URL',
-          message: 'Please configure the Google Apps Script Web App Deployment URL first.',
-          action: {
-            label: 'Configure Endpoint',
-            onClick: () => {
-              setPopupModal(null);
-              setTempEndpointUrl(webAppUrl);
-              setIsEndpointSettingsOpen(true);
-            },
-          },
-        });
-      }
-      return false;
-    }
-    const currentPin = (storedPin || '9280').trim();
-
+  const fetchServerBackupStatus = async (manualTrigger: boolean = false): Promise<boolean> => {
+    // Admin-only: a guest/locked session never runs this.
+    if (!isUnlocked) return false;
+    const activeUrl = APPS_SCRIPT_ENDPOINT;
     setIsSyncingBackupStatus(true);
     let syncSucceeded = false;
     let errorDetail = '';
     let receivedData: any = null;
 
     try {
-      // Try series of action aliases supported by various GAS versions
-      const candidateActions = ['getBackupStatus', 'checkBackupStatus', 'backupStatus', 'getBackupInfo', ''];
-      
-      for (const actionName of candidateActions) {
-        if (syncSucceeded) break;
-
-        try {
-          const queryParams = new URLSearchParams({
-            _t: String(Date.now()),
-          });
-          if (actionName) {
-            queryParams.set('action', actionName);
-            queryParams.set('command', actionName);
-            if (currentPin) queryParams.set('pin', currentPin);
-          }
-
-          const getUrl = `${activeUrl}?${queryParams.toString()}`;
-          const res = await fetch(getUrl);
-          if (res.ok) {
-            const data = await res.json();
-            if (data && typeof data === 'object') {
-              receivedData = data;
-              syncSucceeded = true;
-              break;
-            }
-          }
-        } catch (e: any) {
-          errorDetail = e?.message || 'GET failed';
+      // One action, one POST, and only an explicit success counts —
+      // no alias loop, no GET, and a public "API Active" ping reply
+      // can never again be mistaken for a backup status.
+      try {
+        const res = await appsScriptPost('getBackupStatus', {}, { pin: storedPin });
+        if (res.ok && res.json && res.json.success) {
+          receivedData = res.json;
+          syncSucceeded = true;
+        } else {
+          errorDetail =
+            res.json?.message || res.json?.error || `HTTP ${res.status} without a success response`;
         }
-      }
-
-      // POST Fallback if GET was blocked or returned non-JSON
-      if (!syncSucceeded) {
-        try {
-          const postRes = await fetch(activeUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({
-              pin: currentPin,
-              action: 'getBackupStatus',
-              command: 'checkBackupStatus',
-              _t: Date.now(),
-            }),
-          });
-          if (postRes.ok) {
-            const data = await postRes.json();
-            if (data && typeof data === 'object') {
-              receivedData = data;
-              syncSucceeded = true;
-            }
-          }
-        } catch (postErr: any) {
-          errorDetail = `${errorDetail}; POST fallback: ${postErr?.message || ''}`;
-        }
+      } catch (e: any) {
+        errorDetail = e?.message || 'POST failed';
       }
 
       if (syncSucceeded && receivedData) {
@@ -540,16 +460,8 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
           isOpen: true,
           type: 'error',
           title: 'Live Sync Failed',
-          message: 'Could not connect to Google Apps Script Web App.\n\nPlease verify:\n1. Your Web App is deployed with "Who has access: Anyone".\n2. The Web App URL is correctly pasted in Endpoint Settings.',
+          message: 'Could not connect to Google Apps Script Web App.\n\nPlease verify:\n1. Your Web App is deployed with "Who has access: Anyone".\n2. The fixed Web App endpoint deployment is live.',
           detail: `Target Endpoint: ${activeUrl}\nDiagnostic: ${errorDetail || 'No valid response received'}`,
-          action: {
-            label: 'Configure / Update Web App URL',
-            onClick: () => {
-              setPopupModal(null);
-              setTempEndpointUrl(webAppUrl);
-              setIsEndpointSettingsOpen(true);
-            },
-          },
         });
       }
     } catch (err: any) {
@@ -561,14 +473,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
           title: 'Live Sync Network Error',
           message: `Could not reach Google Apps Script: ${err?.message || 'Network failure'}`,
           detail: `Endpoint: ${activeUrl}`,
-          action: {
-            label: 'Configure / Update Web App URL',
-            onClick: () => {
-              setPopupModal(null);
-              setTempEndpointUrl(webAppUrl);
-              setIsEndpointSettingsOpen(true);
-            },
-          },
         });
       }
     } finally {
@@ -594,34 +498,25 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
   const [isLoadingAuditLogs, setIsLoadingAuditLogs] = useState<boolean>(false);
 
   const fetchServerAuditLog = async (limit = 200, append = false) => {
-    const activeUrl = webAppUrl.trim();
-    if (!activeUrl) return;
+    // Admin-only: a guest/locked session never runs this.
+    if (!isUnlocked) return;
 
     setIsLoadingAuditLogs(true);
     const offsetToUse = append ? auditLogOffset : 0;
-    const currentPin = (storedPin || '').trim();
 
     try {
-      const url = `${activeUrl}?action=getAuditLog&limit=${limit}&offset=${offsetToUse}&pin=${encodeURIComponent(currentPin)}`;
       let data: any = null;
 
       try {
-        const res = await fetch(url, { method: 'GET' });
+        const res = await appsScriptPost(
+          'getAuditLog',
+          { limit, offset: offsetToUse },
+          { pin: storedPin }
+        );
         if (res.ok) {
-          data = await res.json();
+          data = res.json;
         }
-      } catch (getErr) {
-        try {
-          const postRes = await fetch(activeUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({ pin: currentPin, action: 'getAuditLog', data: { limit, offset: offsetToUse } }),
-          });
-          if (postRes.ok) {
-            data = await postRes.json();
-          }
-        } catch {}
-      }
+      } catch {}
 
       if (data && data.success && Array.isArray(data.entries)) {
         const mappedEntries: AuditLogEntry[] = data.entries.map((item: any, idx: number) => {
@@ -677,6 +572,10 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
   };
 
   useEffect(() => {
+    // Audit/backup effects run for the Master PIN only. A guest (or
+    // locked) session mounts neither the fetches nor the 30s poll;
+    // upgrading to admin in this module starts them then.
+    if (!isUnlocked) return;
     fetchServerAuditLog(200, false);
     fetchServerBackupStatus();
 
@@ -686,7 +585,8 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
     }, 30000);
 
     return () => clearInterval(syncInterval);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isUnlocked]);
 
   const addAuditLog = (action: string, status: 'pending' | 'success' | 'failed', details: string) => {
     const entry: AuditLogEntry = {
@@ -724,66 +624,16 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
 
     addAuditLog(normalizedCommand, 'pending', `Payload: ${JSON.stringify(params)}`);
 
-    const activeUrl = webAppUrl.trim();
-    if (!activeUrl) {
-      setBusyOverlay((prev) => ({ ...prev, isBusy: false }));
-      const errMsg = 'No Web App URL configured. Please specify the Google Apps Script Web App Deployment URL.';
-      addAuditLog(normalizedCommand, 'failed', errMsg);
-      if (!options.suppressPopup) {
-        setPopupModal({
-          isOpen: true,
-          type: 'error',
-          title: 'Missing Cloud Endpoint URL',
-          message: errMsg,
-        });
-      }
-      return { success: false, code: 'NETWORK_ERROR', message: 'Missing URL' };
-    }
-
-    // Helper to execute query against GAS
+    // One POST through the shared client: PIN in the body, parameters
+    // nested in `data`, no GET and no retry — a command whose outcome
+    // is unknown is never sent a second time.
     const executeCall = async (pinToUse: string) => {
-      const queryParams = new URLSearchParams({
-        pin: pinToUse,
-        action: normalizedCommand,
-        command: normalizedCommand,
-      });
-
-      Object.entries(params).forEach(([key, val]) => {
-        if (val !== undefined && val !== null) {
-          queryParams.set(key, String(val));
-        }
-      });
-
-      // 1. Primary method: GET with query params
       try {
-        const getRes = await fetch(`${activeUrl}?${queryParams.toString()}`, {
-          method: 'GET',
-        });
-        if (getRes.ok) {
-          const jsonRes = await getRes.json();
-          return { handled: true, json: jsonRes };
+        const res = await appsScriptPost(normalizedCommand, params, { pin: pinToUse });
+        if (res.ok && res.json) {
+          return { handled: true, json: res.json };
         }
-      } catch (getErr) {
-        // Fallback to POST with plain text body (bypasses CORS preflight)
-        try {
-          const postPayload = JSON.stringify({
-            pin: pinToUse,
-            action: normalizedCommand,
-            command: normalizedCommand,
-            data: params,
-            ...params,
-          });
-          const postRes = await fetch(activeUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: postPayload,
-          });
-          if (postRes.ok) {
-            const jsonRes = await postRes.json();
-            return { handled: true, json: jsonRes };
-          }
-        } catch {}
-      }
+      } catch {}
       return { handled: false, json: null };
     };
 
@@ -830,7 +680,7 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                 type: 'warning',
                 title: 'Security PIN Authorization Alert',
                 message:
-                  'Google Apps Script reported: "Unauthorized Security PIN". Please verify your Security PIN in PIN Settings.',
+                  'Google Apps Script reported: "Unauthorized Security PIN". Please lock the session and sign in again with the Master PIN.',
               });
             } else {
               setPopupModal({
@@ -945,8 +795,8 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
   // 10.2 SORT CASHBOOKS BY DATE
   // -------------------------------------------------------------
   const handleSortCashbooksByDate = async () => {
-    let res = await triggerAppScriptCommand(
-      'sortCashbooksByDate',
+    const res = await triggerAppScriptCommand(
+      'sortCashbookByDate',
       {},
       {
         busyTitle: 'Sorting Cashbooks by Date...',
@@ -954,18 +804,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
         suppressPopup: true,
       }
     );
-
-    if (!res.success && res.message && (res.message.includes('Unknown action') || res.message.includes('not found'))) {
-      res = await triggerAppScriptCommand(
-        'sortCashbookByDate',
-        {},
-        {
-          busyTitle: 'Sorting Cashbooks by Date...',
-          busyMessage: 'Sorting entries chronologically across all 6 Bank Cashbooks in Google Sheets...',
-          suppressPopup: true,
-        }
-      );
-    }
 
     setPopupModal({
       isOpen: true,
@@ -1107,8 +945,8 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
     let cloudStat: any = null;
     let cloudMessage = '';
     try {
-      let res = await triggerAppScriptCommand(
-        'checkBackupStatus',
+      const res = await triggerAppScriptCommand(
+        'getBackupStatus',
         {},
         {
           busyTitle: 'Querying Backup Status...',
@@ -1116,13 +954,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
           suppressPopup: true,
         }
       );
-
-      if (!res.success && res.message && (res.message.includes('Unknown action') || res.message.includes('not found'))) {
-        res = await triggerAppScriptCommand('getBackupStatus', {}, { suppressPopup: true });
-      }
-      if (!res.success && res.message && (res.message.includes('Unknown action') || res.message.includes('not found'))) {
-        res = await triggerAppScriptCommand('backupStatus', {}, { suppressPopup: true });
-      }
 
       if (res.success) {
         cloudStat = (res as any).data || res;
@@ -1170,16 +1001,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
   // 12. PING LIVE ENDPOINT TEST
   // -------------------------------------------------------------
   const handleTestConnection = async () => {
-    if (!webAppUrl.trim()) {
-      setPopupModal({
-        isOpen: true,
-        type: 'warning',
-        title: 'Missing Endpoint URL',
-        message: 'Please enter a valid Google Apps Script Web App Deployment URL first.',
-      });
-      return;
-    }
-
     setBusyOverlay({
       isBusy: true,
       title: 'Pinging Google Apps Script Web App...',
@@ -1188,12 +1009,12 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
     });
 
     try {
-      const urlWithParams = `${webAppUrl.trim()}`;
-      const res = await fetch(urlWithParams, { method: 'GET' });
+      // Public no-action ping on the fixed endpoint: GET, no PIN.
+      const res = await pingAppsScriptEndpoint();
       setBusyOverlay((prev) => ({ ...prev, isBusy: false }));
 
       if (res.ok) {
-        const data = await res.json();
+        const data = res.json || {};
         const displayVersion = data.version || 'v3.14';
         const displayStatus = data.status || 'Active';
         const instName = data.institution || 'Govt. Vocational Training Institute (W) Samanabad, Faisalabad';
@@ -1206,7 +1027,7 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
           type: 'success',
           title: 'Google Apps Script Endpoint Verified',
           message: `Connection successfully established with Google Apps Script Web App. Status: ${displayStatus}, Deployed Version: ${displayVersion}.`,
-          detail: `Institution: ${instName}\nEndpoint: ${webAppUrl.trim()}`,
+          detail: `Institution: ${instName}\nEndpoint: ${webAppUrl}`,
         });
       } else {
         setConnTestStatus(`⚠️ Server responded with HTTP ${res.status}.`);
@@ -1712,17 +1533,7 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
     setPinError(null);
 
     try {
-      const postPayload = JSON.stringify({
-        pin: cleanInput,
-        action: 'verifyPassword',
-        command: 'verifyPassword',
-      });
-
-      const response = await fetch(webAppUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: postPayload,
-      });
+      const response = await appsScriptPost('verifyPassword', {}, { pin: cleanInput });
 
       if (!response.ok) {
         setIsVerifyingPin(false);
@@ -1731,7 +1542,7 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
         return;
       }
 
-      const json = await response.json();
+      const json = response.json;
       if (json && json.success && json.role === 'guest') {
         setIsVerifyingPin(false);
         setPinError('Guest PIN is view-only. Admin Operations requires the Master PIN.');
@@ -1763,50 +1574,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
     addAuditLog('ADMIN_AUTH', 'success', 'Admin session locked.');
   };
 
-  const handleSaveNewPin = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanNew = newPin.trim();
-    if (cleanNew.length < 4) {
-      setPinChangeMsg('PIN must be at least 4 digits/characters.');
-      return;
-    }
-    if (cleanNew !== confirmNewPin.trim()) {
-      setPinChangeMsg('PIN confirmation does not match.');
-      return;
-    }
-    setStoredPin(cleanNew);
-    try {
-      sessionStorage.setItem('gvtiw_active_session_pin', cleanNew);
-      localStorage.removeItem('gvtiw_admin_custom_pin');
-    } catch {
-      // Safe fallback
-    }
-    setPinChangeMsg('✅ Security PIN updated for active session!');
-    addAuditLog('PIN_UPDATE', 'success', 'Admin session PIN updated.');
-    setTimeout(() => {
-      setIsPinSettingsOpen(false);
-      setPinChangeMsg(null);
-      setNewPin('');
-      setConfirmNewPin('');
-    }, 1500);
-  };
-
-  const handleClearPin = () => {
-    setStoredPin('');
-    try {
-      sessionStorage.removeItem('gvtiw_active_session_pin');
-      localStorage.removeItem('gvtiw_admin_custom_pin');
-    } catch {
-      // Safe fallback
-    }
-    setPinChangeMsg('PIN configuration cleared from active session.');
-    addAuditLog('PIN_CLEAR', 'success', 'Admin session PIN cleared.');
-    setTimeout(() => {
-      setIsPinSettingsOpen(false);
-      setPinChangeMsg(null);
-    }, 1200);
-  };
-
   // -------------------------------------------------------------
   // GUEST PIN (VIEW-ONLY) MANAGEMENT — master-gated backend actions
   // -------------------------------------------------------------
@@ -1816,12 +1583,8 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
   const [guestPinBusy, setGuestPinBusy] = useState(false);
 
   const callGuestPinAction = async (action: string, extra: Record<string, string> = {}) => {
-    const response = await fetch(webAppUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ pin: storedPin, action, command: action, ...extra, data: { ...extra } }),
-    });
-    return response.json().catch(() => null);
+    const response = await appsScriptPost(action, { ...extra }, { pin: storedPin });
+    return response.json;
   };
 
   const refreshGuestPinStatus = async () => {
@@ -1883,12 +1646,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
       setGuestPinMsg('Network error while removing the Guest PIN.');
     }
     setGuestPinBusy(false);
-  };
-
-  const handleCopyScript = () => {
-    navigator.clipboard.writeText(OFFICIAL_GOOGLE_APPS_SCRIPT_V315);
-    setIsCopiedScript(true);
-    setTimeout(() => setIsCopiedScript(false), 3000);
   };
 
   // Filtered Vouchers List for Table
@@ -2276,21 +2033,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                   type="button"
                   onClick={() => {
                     setActiveDropdown(null);
-                    setTempEndpointUrl(webAppUrl);
-                    setIsEndpointSettingsOpen(true);
-                  }}
-                  className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold hover:bg-indigo-50 dark:hover:bg-indigo-950/60 flex items-center gap-2 cursor-pointer transition-all"
-                >
-                  <Link2 className="w-4 h-4 text-indigo-500 shrink-0" />
-                  <div className="overflow-hidden">
-                    <div className="font-bold">Cloud Endpoint (Web App URL)</div>
-                    <div className="text-[10px] text-slate-400 font-mono truncate">{webAppUrl || 'Not configured'}</div>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveDropdown(null);
                     handleCheckBackupStatus();
                   }}
                   className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/60 flex items-center gap-2 cursor-pointer transition-all"
@@ -2313,20 +2055,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                   <div>
                     <div className="font-bold">Run Full System Deep Backup</div>
                     <div className="text-[10px] text-slate-400">Snapshot 6 Cashbooks + Master Vouchers</div>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveDropdown(null);
-                    setIsScriptViewerOpen(true);
-                  }}
-                  className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer transition-all"
-                >
-                  <Terminal className="w-4 h-4 text-slate-500" />
-                  <div>
-                    <div className="font-bold">View Master Apps Script v3.15</div>
-                    <div className="text-[10px] text-slate-400">Production Google Apps Script code</div>
                   </div>
                 </button>
                 <div className="h-px bg-slate-200 dark:bg-slate-800 my-1" />
@@ -2415,23 +2143,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
             <span className="hidden sm:inline">{isSyncingBackupStatus ? 'Syncing...' : 'Live Sync'}</span>
           </button>
                 <div className="flex items-center gap-2 px-3 py-1">
-          {/* Cloud Endpoint Settings */}
-          <button
-            type="button"
-            onClick={() => {
-              setTempEndpointUrl(webAppUrl);
-              setIsEndpointSettingsOpen(true);
-            }}
-            className={`h-9 w-9 rounded-xl border text-xs font-semibold flex items-center justify-center transition-all cursor-pointer shrink-0 ${
-              darkMode
-                ? 'bg-slate-800 hover:bg-slate-700 text-indigo-300 border-slate-700'
-                : 'bg-slate-50 hover:bg-slate-100 text-indigo-600 border-slate-200'
-            }`}
-            title="Configure Cloud Web App URL"
-          >
-            <Link2 className="w-4 h-4" />
-          </button>
-
           <button
             type="button"
             onClick={handleRefreshRegistry}
@@ -3211,11 +2922,8 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
               <input
                 type="text"
                 value={webAppUrl}
-                onChange={(e) => {
-                  setWebAppUrl(e.target.value);
-                  localStorage.setItem('gvtiw_admin_web_app_url', e.target.value);
-                }}
-                placeholder="https://script.google.com/macros/s/.../exec"
+                readOnly
+                title="Fixed Google Apps Script endpoint (read-only)"
                 className={`w-full p-2.5 rounded-xl border font-mono text-xs outline-none ${
                   darkMode
                     ? 'bg-slate-900 border-slate-700 text-indigo-300'
@@ -3231,49 +2939,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
             </div>
           </div>
 
-          {/* Master Google Apps Script v3.15 Code Vault */}
-          <div
-            className={`p-6 rounded-2xl border ${
-              darkMode ? 'bg-[#0a2b21] border-slate-800 text-white' : 'bg-white border-slate-200 shadow-xs'
-            }`}
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-              <div>
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 mb-1">
-                  Master Google Apps Script (v3.15 Engine)
-                </div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  Server-Side Deployment Script for GVTIW Faisalabad
-                </h3>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={handleCopyScript}
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer shadow-xs active:translate-y-px"
-                >
-                  {isCopiedScript ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{isCopiedScript ? 'Copied to Clipboard!' : 'Copy Script'}</span>
-                </button>
-                <button
-                  onClick={() => setIsScriptViewerOpen(true)}
-                  className={`px-4 py-2 text-xs font-semibold rounded-xl border cursor-pointer ${
-                    darkMode
-                      ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                      : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
-                  }`}
-                >
-                  View Full Script
-                </button>
-              </div>
-            </div>
-
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              Contains complete institutional implementations: Strict LIFO Voucher Deletion, 6 Bank Cashbooks
-              Posting &amp; Reverse, 38 Account Heads formula auto-sync, Silent A4 Portrait PDF generation, Bank Charge
-              Account Head auto-mapping (NS/AAA vs others), and 7-file deep backups.
-            </p>
-          </div>
 
           {/* 6 Institutional Bank Accounts Summary */}
           <div
@@ -3580,85 +3245,14 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
             >
               <span className="text-slate-500 dark:text-slate-400 font-medium">Active PIN Status:</span>
               <span className="font-mono font-bold text-indigo-600 dark:text-amber-400">
-                {storedPin ? `Active PIN: ${storedPin}` : 'No PIN Configured'}
+                {storedPin ? 'Configured' : 'No PIN Configured'}
               </span>
             </div>
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-              Note: The Google Apps Script Cloud Web App authenticates transactions using your master Security PIN.
+              Note: The Master PIN is verified by the Google Apps Script Cloud Web App. It is never shown here and cannot be changed from this screen.
             </p>
 
-            <form onSubmit={handleSaveNewPin} className="space-y-3 text-xs">
-              <div>
-                <label className="block text-slate-500 dark:text-slate-400 mb-1 font-semibold">Enter New PIN</label>
-                <input
-                  type="password"
-                  required
-                  maxLength={12}
-                  value={newPin}
-                  onChange={(e) => setNewPin(e.target.value)}
-                  placeholder="New PIN (min 4 characters)"
-                  className={`w-full p-2.5 rounded-xl border font-mono text-center outline-none ${
-                    darkMode
-                      ? 'bg-slate-800 border-slate-700 text-white'
-                      : 'bg-slate-50 border-slate-200 text-slate-900 focus:border-indigo-600'
-                  }`}
-                />
-              </div>
-
-              <div>
-                <label className="block text-slate-500 dark:text-slate-400 mb-1 font-semibold">Confirm New PIN</label>
-                <input
-                  type="password"
-                  required
-                  maxLength={12}
-                  value={confirmNewPin}
-                  onChange={(e) => setConfirmNewPin(e.target.value)}
-                  placeholder="Confirm New PIN"
-                  className={`w-full p-2.5 rounded-xl border font-mono text-center outline-none ${
-                    darkMode
-                      ? 'bg-slate-800 border-slate-700 text-white'
-                      : 'bg-slate-50 border-slate-200 text-slate-900 focus:border-indigo-600'
-                  }`}
-                />
-              </div>
-
-              {pinChangeMsg && (
-                <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-800 dark:text-indigo-200 text-xs font-semibold text-center">
-                  {pinChangeMsg}
-                </div>
-              )}
-
-              <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={handleClearPin}
-                  className="px-3 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold cursor-pointer transition-colors"
-                >
-                  Clear PIN
-                </button>
-
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsPinSettingsOpen(false)}
-                    className={`px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer border ${
-                      darkMode
-                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                        : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
-                    }`}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer active:translate-y-px"
-                  >
-                    Save PIN
-                  </button>
-                </div>
-              </div>
-            </form>
 
             <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3 text-xs">
               <div className="flex items-center justify-between">
@@ -3944,22 +3538,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      setTempEndpointUrl(webAppUrl);
-                      setIsEndpointSettingsOpen(true);
-                    }}
-                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer transition-all ${
-                      darkMode
-                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                        : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
-                    }`}
-                    title="Configure Google Apps Script Web App Deployment URL"
-                  >
-                    <Link2 className="w-3.5 h-3.5 text-indigo-500" />
-                    <span>Endpoint</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={async () => {
                       await fetchServerBackupStatus(true);
                     }}
@@ -4007,45 +3585,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
         </div>
       )}
 
-      {/* ------------------------------------------------------------- */}
-      {/* 21.6 FULL APPS SCRIPT CODE VIEWER MODAL                        */}
-      {/* ------------------------------------------------------------- */}
-      {isScriptViewerOpen && (
-        <div className="fixed inset-0 z-[110] bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div
-            className={`w-full max-w-4xl max-h-[85vh] rounded-2xl border shadow-2xl flex flex-col my-auto ${
-              darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'
-            }`}
-          >
-            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <div>
-                <h3 className="font-bold text-sm">Official Google Apps Script (v3.15 Enterprise)</h3>
-                <p className="text-xs text-slate-400">Govt. Vocational Training Institute (W) Samanabad, Faisalabad</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={handleCopyScript}
-                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer"
-                >
-                  {isCopiedScript ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                  <span>{isCopiedScript ? 'Copied' : 'Copy'}</span>
-                </button>
-                <button
-                  onClick={() => setIsScriptViewerOpen(false)}
-                  className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-            <div className="p-4 flex-1 overflow-y-auto">
-              <pre className="text-[11px] font-mono p-4 rounded-xl bg-slate-950 text-emerald-300 overflow-x-auto whitespace-pre leading-relaxed">
-                {OFFICIAL_GOOGLE_APPS_SCRIPT_V315}
-              </pre>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ------------------------------------------------------------- */}
       {/* 21.7 VOUCHER ENTRY & PAF MODAL                                 */}
@@ -4124,160 +3663,6 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
         />
       )}
 
-      {/* ------------------------------------------------------------- */}
-      {/* 21.11 CLOUD ENDPOINT / WEB APP URL SETTINGS MODAL              */}
-      {/* ------------------------------------------------------------- */}
-      {isEndpointSettingsOpen && (
-        <div className="fixed inset-0 z-[120] bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div
-            className={`w-full max-w-2xl rounded-2xl border shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 ${
-              darkMode ? 'bg-[#0a2b21] border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'
-            }`}
-          >
-            {/* Modal Header */}
-            <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
-                  <Link2 className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-sm font-mono uppercase tracking-wider">
-                    Google Apps Script Web App Endpoint
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    GVTIW Samanabad Faisalabad • Two-Way Live Cloud Synchronization
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsEndpointSettingsOpen(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1.5 rounded-lg cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Modal Body */}
-            <div className="p-5 space-y-4">
-              <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                Paste your deployed Google Apps Script Web App URL below. The endpoint is used for live two-way synchronization of backup status, automated triggers, LIFO voucher entries, and cashbook accounting.
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wider font-mono text-slate-700 dark:text-slate-300 mb-1.5">
-                  Web App Deployment URL (.exec)
-                </label>
-                <input
-                  type="text"
-                  value={tempEndpointUrl}
-                  onChange={(e) => setTempEndpointUrl(e.target.value)}
-                  placeholder="https://script.google.com/macros/s/AKfycb.../exec"
-                  className={`w-full p-3 rounded-xl border font-mono text-xs outline-none transition-all ${
-                    darkMode
-                      ? 'bg-slate-900 border-slate-700 text-slate-100 focus:border-indigo-500'
-                      : 'bg-slate-50 border-slate-300 text-slate-900 focus:border-indigo-600'
-                  }`}
-                />
-              </div>
-
-              {connTestStatus && (
-                <div
-                  className={`p-3 rounded-xl text-xs font-mono border ${
-                    connTestStatus.includes('🟢')
-                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-                      : 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
-                  }`}
-                >
-                  {connTestStatus}
-                </div>
-              )}
-
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2 text-[11px] text-slate-600 dark:text-slate-400">
-                <div className="font-bold font-mono text-slate-800 dark:text-slate-200 uppercase flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>Deployment Checklist</span>
-                </div>
-                <div className="space-y-1 pl-5 list-disc">
-                  <div>1. In Google Apps Script Editor &rarr; Click <b>Deploy</b> &rarr; <b>Manage deployments</b> &rarr; Edit &rarr; <b>New version</b>.</div>
-                  <div>2. Set <b>Execute as: Me</b> and <b>Who has access: Anyone</b>.</div>
-                  <div>3. Copy the Web App URL ending in <code>/exec</code> and paste it here.</div>
-                </div>
-              </div>
-            </div>
-
-            {/* Modal Footer */}
-            <div className="p-4 bg-slate-50 dark:bg-slate-900/90 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const urlToTest = tempEndpointUrl.trim();
-                    if (!urlToTest) return;
-                    setConnTestStatus('Testing endpoint connectivity...');
-                    try {
-                      const res = await fetch(`${urlToTest}?action=getBackupStatus&_t=${Date.now()}`);
-                      if (res.ok) {
-                        const data = await res.json();
-                        setConnTestStatus(`🟢 Live: Verified response from Google Apps Script.`);
-                      } else {
-                        setConnTestStatus(`⚠️ Responded with HTTP ${res.status}`);
-                      }
-                    } catch (e: any) {
-                      setConnTestStatus(`❌ Network error: ${e.message || 'Failed to fetch'}`);
-                    }
-                  }}
-                  className={`px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer transition-all ${
-                    darkMode
-                      ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                      : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
-                  }`}
-                >
-                  <Zap className="w-3.5 h-3.5 text-amber-500" />
-                  <span>Test Connection</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setTempEndpointUrl(DEFAULT_WEB_APP_EXEC_URL)}
-                  className="px-2.5 py-2 rounded-xl text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  Reset Default
-                </button>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsEndpointSettingsOpen(false)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer border ${
-                    darkMode
-                      ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                      : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
-                  }`}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const cleaned = tempEndpointUrl.trim();
-                    setWebAppUrl(cleaned);
-                    localStorage.setItem('gvtiw_admin_web_app_url', cleaned);
-                    setIsEndpointSettingsOpen(false);
-                    // Run live sync immediately with the updated URL
-                    await fetchServerBackupStatus(true, cleaned);
-                  }}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer shadow-xs transition-all flex items-center gap-1.5"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Save &amp; Live Sync</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

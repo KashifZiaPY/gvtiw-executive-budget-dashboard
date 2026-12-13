@@ -10,6 +10,7 @@ import {
 import { getStoredUserReceipts } from '../lib/apiEngine';
 import { MASTER_ACCOUNT_HEADS, PayeeRecord, filterAccountHeads } from '../data/voucherMasterLists';
 import { usePayeeList } from '../lib/payeeList';
+import { appsScriptPost } from '../lib/appsScriptApi';
 import { INITIAL_ACCOUNTS } from '../data/initialData';
 import { MiniCalculatorPopover } from './MiniCalculatorPopover';
 import { PaymentApprovalForm } from './PaymentApprovalForm';
@@ -572,32 +573,14 @@ export const VoucherEntryModal: React.FC<VoucherEntryModalProps> = ({
     let finalResolvedValue = 'N/A';
 
     try {
-      const webAppUrl =
-        localStorage.getItem('gvtiw_admin_web_app_url') ||
-        'https://script.google.com/macros/s/AKfycbzUIXvBBY_rGOiDLLz5cR11mxpgVtdq8Wf4bYcUZ6e1R4VhyeUfN2t_EtGDsPd5jrcP/exec';
-      const activePin = getActiveSecurityPin();
-
-      const payload = {
-        pin: activePin,
-        action: 'getPayeeNtnCnic',
-        command: 'getPayeeNtnCnic',
-        payeeName: requestedForPayee,
-        name: requestedForPayee,
-        data: {
-          payeeName: requestedForPayee,
-          name: requestedForPayee,
-        },
-      };
-
-      const response = await fetch(webAppUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(payload),
-        signal: abortController.signal,
-      });
+      const response = await appsScriptPost(
+        'getPayeeNtnCnic',
+        { payeeName: requestedForPayee, name: requestedForPayee },
+        { pin: getActiveSecurityPin(), signal: abortController.signal }
+      );
 
       if (response.ok) {
-        const json = await response.json().catch(() => null);
+        const json = response.json;
         if (json && typeof json === 'object') {
           const rawVal =
             json.ntnCnic ??

@@ -13,38 +13,38 @@ export interface PayeeRecord {
 export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   {
     "name": "UMAR ENTERPRISES",
-    "ntn": "4215031-7",
-    "cnic": "32-778761-456-03"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "AHMAD ENTERPRISES",
-    "ntn": "6986490-6",
-    "cnic": "32-778761-949-68"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "ANWAR TRADERS",
-    "ntn": "4821279-6",
-    "cnic": "32-77-8762-172-54"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "ATM TRADERS",
-    "ntn": "8893204-7",
-    "cnic": "32-77-8761-518-19"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "ABID AZIZ",
     "ntn": "",
-    "cnic": "33100-5331090-3"
+    "cnic": ""
   },
   {
     "name": "FESCO",
-    "ntn": "3048930-0",
-    "cnic": "24-00-2716-001-19"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "PTCL",
-    "ntn": "0801599-6",
-    "cnic": "701851701346"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "WASA",
@@ -58,8 +58,8 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "FIDA HUSSAIN",
-    "ntn": "8187336-0",
-    "cnic": "33201-8299408-7"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "QASIM ELECTRIC",
@@ -73,8 +73,8 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "RABIA WAHEED",
-    "ntn": "6989677-7",
-    "cnic": "33100-8762390-2"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "PBTE",
@@ -104,7 +104,7 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   {
     "name": "FIAZ AHMAD",
     "ntn": "",
-    "cnic": "33100-9831688-1"
+    "cnic": ""
   },
   {
     "name": "TEVTA DUES (CENTRAL FEE COLLECTION A/C)",
@@ -113,8 +113,8 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "AYESHA ASLAM",
-    "ntn": "6605938-1",
-    "cnic": "33100-7475741-4"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "TEVTA",
@@ -123,8 +123,8 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "KASHIF ZIA",
-    "ntn": "6709658-5",
-    "cnic": "33106-8803429-3"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "MATRIC VOCATIONAL VISITING STAFF",
@@ -138,13 +138,13 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "NIDA AKBAR",
-    "ntn": "4517938-1",
-    "cnic": "33102-7661466-0"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "HAFSA MEHMOOD",
-    "ntn": "4601666-2",
-    "cnic": "36601-4647871-4"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "TEVTA FEE COLLECTION ACCOUNT",
@@ -163,7 +163,7 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "RANA BROTHERS MINI TRANSPORT GOODS",
-    "ntn": "4200004-1",
+    "ntn": "",
     "cnic": ""
   },
   {
@@ -178,8 +178,8 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "SADIA KANWAL",
-    "ntn": "6492744-0",
-    "cnic": "33100-0457149-2"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "PUPIL FUNDS ACCOUNT (6010027832200049)",
@@ -203,13 +203,13 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "MOHAMMAD IQBAL GENERAL ORDER SUPPLIERS",
-    "ntn": "4112588-6",
-    "cnic": "33100-4833689-3"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "M/S AR TRADERS",
-    "ntn": "5240112-6",
-    "cnic": "33103-3778764-7"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "DAILY WAGES & VISITING STAFF SALARY ARREARS",
@@ -218,28 +218,28 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "KISHWAR PARVEEN",
-    "ntn": "6935088-3",
-    "cnic": "33100-4240040-2"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "MISS LUBNA SHAHID",
-    "ntn": "4325632-5",
-    "cnic": "33102-4562816-2"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "MADIHA ASHRAF",
-    "ntn": "7127054-8",
-    "cnic": "33102-8532750-6"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "NOURIN HANEEF",
-    "ntn": "4745717-4",
-    "cnic": "35402-5077894-0"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "TOOBA MAAB",
-    "ntn": "4984342-3",
-    "cnic": "33100-7170559-8"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "AL NOOR WELFARE FOUNDATION",
@@ -248,8 +248,8 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "RUBINA KAUSAR",
-    "ntn": "6722760-3",
-    "cnic": "34101-2527010-2"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "REGULAR STAFF TA/DA PAYMENT",
@@ -259,7 +259,7 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   {
     "name": "SIDRA GHAFAR",
     "ntn": "",
-    "cnic": "36302-1501381-2"
+    "cnic": ""
   },
   {
     "name": "DEPUTY MANAGER TT",
@@ -274,7 +274,7 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   {
     "name": "SIDRA LATIF",
     "ntn": "",
-    "cnic": "33103-9760324-2"
+    "cnic": ""
   },
   {
     "name": "TANVEER",
@@ -283,12 +283,12 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "M/S PANASONIC BUSINESS POINT",
-    "ntn": "2862065-8",
-    "cnic": "33100-8241347-5"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "ARSLAN TRADERS",
-    "ntn": "89966005-7",
+    "ntn": "",
     "cnic": ""
   },
   {
@@ -323,23 +323,23 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "MOEID CONSTRUCTION COMPANY",
-    "ntn": "7597107-0",
-    "cnic": "33100-3863307-7"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "SHAZIA KHADIM",
-    "ntn": "6729498-0",
-    "cnic": "31101-5339837-2"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "M/S SOHAIL TRADERS",
-    "ntn": "2558072-8",
-    "cnic": "33100-1726359-7"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "MALLHI ENTERPRISES",
-    "ntn": "9873701-8",
-    "cnic": "33100-8461963-3"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "PRINCIPAL GVTIW (6580006795600014)",
@@ -348,13 +348,13 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "A.H TRADERS",
-    "ntn": "7917526-1",
-    "cnic": "33104-3150539-5"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "M/S PANASONIC BUSINESS POINT-1",
-    "ntn": "2862096-8",
-    "cnic": "33104-2184603-1"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "MICRON COMPUTER",
@@ -408,17 +408,17 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "HR CONTRACTOR & BUILDERS",
-    "ntn": "9173186-8",
-    "cnic": "33102-0373178-5"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "ROZINA KOUSAR",
-    "ntn": "8908250-5",
-    "cnic": "33100-6016087-4"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "RIZWAN SALEEM",
-    "ntn": "Mian Photostate",
+    "ntn": "",
     "cnic": ""
   },
   {
@@ -448,23 +448,23 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "KASHAF NOOR",
-    "ntn": "B698039-8",
-    "cnic": "33102-7342762-6"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "PRINCIPAL GVTIW PC FSD.",
     "ntn": "",
-    "cnic": "0.0"
+    "cnic": ""
   },
   {
     "name": "RAFFAY TRADERS",
-    "ntn": "3491541-9",
-    "cnic": "33100-0761391-3"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "HASAN NISAR JATALA",
-    "ntn": "D744822-0",
-    "cnic": "33303-33035986-3"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "PRINCIPAL GCTW FSD.",
@@ -483,7 +483,7 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "IRAM SHAHZADI",
-    "ntn": "33301-1595133-8",
+    "ntn": "",
     "cnic": ""
   },
   {
@@ -513,8 +513,8 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "AL-FALAQ BUSINESS SYSTEMS",
-    "ntn": "2862065-8",
-    "cnic": "33100-8241347-5"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "COMMISSIONER INLAND REVENUE",
@@ -524,7 +524,7 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   {
     "name": "SAMIA AKBAR",
     "ntn": "",
-    "cnic": "33102-1761022-8"
+    "cnic": ""
   },
   {
     "name": "DIESEL FOR GENERATOR",
@@ -543,7 +543,7 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   },
   {
     "name": "METRO PAKISTAN (PRIVATE) LIMITED",
-    "ntn": "2544314.0",
+    "ntn": "",
     "cnic": ""
   },
   {
@@ -579,17 +579,17 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   {
     "name": "ABDUL WAHID",
     "ntn": "",
-    "cnic": "33103-8300231-5"
+    "cnic": ""
   },
   {
     "name": "HASHIR TRADERS",
-    "ntn": "8637356-3",
-    "cnic": "33100-2939050-9"
+    "ntn": "",
+    "cnic": ""
   },
   {
     "name": "MUHAMMAD ARSHAD KHAN",
     "ntn": "",
-    "cnic": "33100-7802092-9"
+    "cnic": ""
   },
   {
     "name": "COOK-NAVTTC ADMIN/SUPP. STAFF",
@@ -604,12 +604,12 @@ export const MASTER_PAYEE_LIST: PayeeRecord[] = [
   {
     "name": "AFSHAN ALAM",
     "ntn": "",
-    "cnic": "31203-6372910-4"
+    "cnic": ""
   },
   {
     "name": "GVTIW 468GB SUMANDARI LOAN",
     "ntn": "",
-    "cnic": "31203-6372910-5"
+    "cnic": ""
   },
   {
     "name": "AMIR SHAHZAD DRIVER",

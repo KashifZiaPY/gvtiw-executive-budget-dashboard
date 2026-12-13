@@ -233,7 +233,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 1,
     "payeeName": "Hashir Traders",
-    "ntnCnic": "8637356-3",
+    "ntnCnic": "",
     "billNo": "199",
     "billDate": "27-Jun-2026",
     "chequeNoNet": "8061174906",
@@ -258,7 +258,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 2,
     "payeeName": "Hashir Traders",
-    "ntnCnic": "8637356-3",
+    "ntnCnic": "",
     "billNo": "198",
     "billDate": "27-Jun-2026",
     "chequeNoNet": "8061065795",
@@ -283,7 +283,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 3,
     "payeeName": "Anwar Traders",
-    "ntnCnic": "4821279-6",
+    "ntnCnic": "",
     "billNo": "2426",
     "billDate": "30-Jun-2026",
     "chequeNoNet": "8061065798",
@@ -308,7 +308,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 4,
     "payeeName": "Kashif Zia",
-    "ntnCnic": "6709658-5",
+    "ntnCnic": "",
     "billNo": "Cooking Lab Cylinder GAS",
     "billDate": "22-Jun-2026",
     "chequeNoNet": "8061174909",
@@ -333,7 +333,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 5,
     "payeeName": "FESCO",
-    "ntnCnic": "3048930-0",
+    "ntnCnic": "",
     "billNo": "FESCO June 2026",
     "billDate": "June 2026",
     "chequeNoNet": "8061174913",
@@ -408,7 +408,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 8,
     "payeeName": "Iram Shahzadi",
-    "ntnCnic": "33301-1595133-8",
+    "ntnCnic": "",
     "billNo": "Placement Activity Computer Operator",
     "billDate": "30-Jun-2026",
     "chequeNoNet": "8061174911",
@@ -433,7 +433,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 9,
     "payeeName": "Kashif Zia",
-    "ntnCnic": "6709658-5",
+    "ntnCnic": "",
     "billNo": "Cylinder GAS Bills 3nos",
     "billDate": "13-Jul-2026",
     "chequeNoNet": "8061174914",
@@ -458,7 +458,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 10,
     "payeeName": "M/S PANASONIC BUSINESS POINT-1",
-    "ntnCnic": "2862096-8",
+    "ntnCnic": "",
     "billNo": "15383",
     "billDate": "01-Jul-2026",
     "chequeNoNet": "8061065824",
@@ -483,7 +483,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 11,
     "payeeName": "PTCL",
-    "ntnCnic": "0801599-6",
+    "ntnCnic": "",
     "billNo": "Jun 2026",
     "billDate": "20-Jul-2026",
     "chequeNoNet": "8061174915",
@@ -508,7 +508,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 12,
     "payeeName": "Iram Shahzadi",
-    "ntnCnic": "33301-1595133-8",
+    "ntnCnic": "",
     "billNo": "GAS for Cylinders (NAVTTC)",
     "billDate": "22-Jul-2026",
     "chequeNoNet": "8061174916",
@@ -533,7 +533,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 13,
     "payeeName": "PTCL",
-    "ntnCnic": "0801599-6",
+    "ntnCnic": "",
     "billNo": "Jul 2026",
     "billDate": "05-Aug-2026",
     "chequeNoNet": "AAA",
@@ -558,7 +558,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 14,
     "payeeName": "FESCO",
-    "ntnCnic": "3048930-0",
+    "ntnCnic": "",
     "billNo": "July 2026",
     "billDate": "05-Aug-2026",
     "chequeNoNet": "AAA",
@@ -583,7 +583,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 15,
     "payeeName": "Rozina Kousar",
-    "ntnCnic": "8908250-5",
+    "ntnCnic": "",
     "billNo": "Jul 2026 BT Self",
     "billDate": "Jul-2026",
     "chequeNoNet": "8061065825",
@@ -608,7 +608,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 16,
     "payeeName": "Kashaf Noor",
-    "ntnCnic": "B698039-8",
+    "ntnCnic": "",
     "billNo": "Jul 2026 NAVTTC Salary",
     "billDate": "Jul 2026",
     "chequeNoNet": "8061174917",
@@ -633,7 +633,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 17,
     "payeeName": "Hashir Traders",
-    "ntnCnic": "8637356-3",
+    "ntnCnic": "",
     "billNo": "200",
     "billDate": "04-Aug-2026",
     "chequeNoNet": "8061065800",
@@ -658,7 +658,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 18,
     "payeeName": "Hashir Traders",
-    "ntnCnic": "8637356-3",
+    "ntnCnic": "",
     "billNo": "202",
     "billDate": "04-Aug-2026",
     "chequeNoNet": "8061174919",
@@ -708,7 +708,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 20,
     "payeeName": "Kashif Zia",
-    "ntnCnic": "6709658-5",
+    "ntnCnic": "",
     "billNo": "NAVTTC Cylinder GAS",
     "billDate": "11-Aug-2026",
     "chequeNoNet": "8061174921",
@@ -783,7 +783,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 23,
     "payeeName": "Anwar Traders",
-    "ntnCnic": "4821279-6",
+    "ntnCnic": "",
     "billNo": "2428",
     "billDate": "10-Aug-2026",
     "chequeNoNet": "8061174923",
@@ -833,7 +833,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 25,
     "payeeName": "M/S PANASONIC BUSINESS POINT",
-    "ntnCnic": "2862065-8",
+    "ntnCnic": "",
     "billNo": "15417",
     "billDate": "03-Aug-2026",
     "chequeNoNet": "8061065826",
@@ -858,7 +858,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 26,
     "payeeName": "HASHIR TRADERS",
-    "ntnCnic": "8637356-3",
+    "ntnCnic": "",
     "billNo": "204",
     "billDate": "11-Aug-2026",
     "chequeNoNet": "8061187404",
@@ -883,7 +883,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 27,
     "payeeName": "ANWAR TRADERS",
-    "ntnCnic": "4821279-6",
+    "ntnCnic": "",
     "billNo": "2431",
     "billDate": "11-Aug-2026",
     "chequeNoNet": "8061174925",
@@ -908,7 +908,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 28,
     "payeeName": "ANWAR TRADERS",
-    "ntnCnic": "4821279-6",
+    "ntnCnic": "",
     "billNo": "2429",
     "billDate": "11-Aug-2026",
     "chequeNoNet": "8061065827",
@@ -933,7 +933,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 29,
     "payeeName": "ANWAR TRADERS",
-    "ntnCnic": "4821279-6",
+    "ntnCnic": "",
     "billNo": "2430",
     "billDate": "11-Aug-2026",
     "chequeNoNet": "8061193877",
@@ -958,7 +958,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 30,
     "payeeName": "KASHIF ZIA",
-    "ntnCnic": "6709658-5",
+    "ntnCnic": "",
     "billNo": "Diesel & Oven repair",
     "billDate": "15-Aug-2026",
     "chequeNoNet": "8061193879",
@@ -983,7 +983,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 31,
     "payeeName": "ANWAR TRADERS",
-    "ntnCnic": "4821279-6",
+    "ntnCnic": "",
     "billNo": "2432",
     "billDate": "15-Aug-2026",
     "chequeNoNet": "8061065829",
@@ -1008,7 +1008,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 32,
     "payeeName": "HASHIR TRADERS",
-    "ntnCnic": "8637356-3",
+    "ntnCnic": "",
     "billNo": "5",
     "billDate": "21-Aug-2026",
     "chequeNoNet": "8061065831",
@@ -1033,7 +1033,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 33,
     "payeeName": "KASHIF ZIA",
-    "ntnCnic": "6709658-5",
+    "ntnCnic": "",
     "billNo": "GAS & Misc Repair",
     "billDate": "04-Aug-2026",
     "chequeNoNet": "8061187406",
@@ -1083,7 +1083,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 35,
     "payeeName": "HASHIR TRADERS",
-    "ntnCnic": "8637356-3",
+    "ntnCnic": "",
     "billNo": "208",
     "billDate": "21-Aug-2026",
     "chequeNoNet": "8061193880",
@@ -1108,7 +1108,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 36,
     "payeeName": "ANWAR TRADERS",
-    "ntnCnic": "4821279-6",
+    "ntnCnic": "",
     "billNo": "2434",
     "billDate": "21-Aug-2026",
     "chequeNoNet": "8061065834",
@@ -1133,7 +1133,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 37,
     "payeeName": "IRAM SHAHZADI",
-    "ntnCnic": "33301-1595133-8",
+    "ntnCnic": "",
     "billNo": "BT GuestSpeaker",
     "billDate": "11-Aug-2026",
     "chequeNoNet": "8061065837",
@@ -1158,7 +1158,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 38,
     "payeeName": "ANWAR TRADERS",
-    "ntnCnic": "4821279-6",
+    "ntnCnic": "",
     "billNo": "2436",
     "billDate": "31-Aug-2026",
     "chequeNoNet": "8061187456",
@@ -1183,7 +1183,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 39,
     "payeeName": "HASHIR TRADERS",
-    "ntnCnic": "8637356-3",
+    "ntnCnic": "",
     "billNo": "210",
     "billDate": "31-Aug-2026",
     "chequeNoNet": "8061065838",
@@ -1208,7 +1208,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 40,
     "payeeName": "FESCO",
-    "ntnCnic": "3048930-0",
+    "ntnCnic": "",
     "billNo": "FESCO Bill#109-Aug26",
     "billDate": "22-Aug-2026",
     "chequeNoNet": "AAA",
@@ -1233,7 +1233,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 41,
     "payeeName": "KASHIF ZIA",
-    "ntnCnic": "6709658-5",
+    "ntnCnic": "",
     "billNo": "Misc Reapir & Diya Flex",
     "billDate": "28-Aug-2026",
     "chequeNoNet": "8061187459",
@@ -1258,7 +1258,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 42,
     "payeeName": "KASHIF ZIA",
-    "ntnCnic": "6709658-5",
+    "ntnCnic": "",
     "billNo": "Cylinder GAS NAVTTC",
     "billDate": "27-Aug-2026",
     "chequeNoNet": "8061193883",
@@ -1283,7 +1283,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 43,
     "payeeName": "AKBAR ALI",
-    "ntnCnic": "6709658-5",
+    "ntnCnic": "",
     "billNo": "Director Office Visit Aug 26",
     "billDate": "28-Aug-2026",
     "chequeNoNet": "8061065841",
@@ -1358,7 +1358,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 46,
     "payeeName": "KASHIF ZIA",
-    "ntnCnic": "6709658-5",
+    "ntnCnic": "",
     "billNo": "GAS for Cylinder NAVTTC",
     "billDate": "04-Sep-2026",
     "chequeNoNet": "8061193884",
@@ -1383,7 +1383,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 47,
     "payeeName": "HASHIR TRADERS",
-    "ntnCnic": "8637356-3",
+    "ntnCnic": "",
     "billNo": "211",
     "billDate": "31-Aug-2026",
     "chequeNoNet": "8061193885",
@@ -1408,7 +1408,7 @@ export const INITIAL_MASTER_VOUCHERS: MasterVoucher[] = [
   {
     "srNo": 48,
     "payeeName": "M/S PANASONIC BUSINESS POINT-1",
-    "ntnCnic": "2862096-8",
+    "ntnCnic": "",
     "billNo": "15449",
     "billDate": "01-Sep-2026",
     "chequeNoNet": "8061065843",

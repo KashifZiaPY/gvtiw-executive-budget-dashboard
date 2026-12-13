@@ -1,5 +1,6 @@
 import { useEffect, useReducer } from 'react';
 import type { MasterVoucher } from '../data/cashBookData';
+import { appsScriptPost } from './appsScriptApi';
 
 // =============================================================
 // PAYMENT EVIDENCE — signed cheque copies on Google Drive.
@@ -55,9 +56,6 @@ const SLOT_LABELS: Record<EvidenceSlot, string> = {
   IT: 'Income Tax Cheque',
 };
 
-const DEFAULT_WEB_APP_URL =
-  'https://script.google.com/macros/s/AKfycbzUIXvBBY_rGOiDLLz5cR11mxpgVtdq8Wf4bYcUZ6e1R4VhyeUfN2t_EtGDsPd5jrcP/exec';
-
 export function isRealChequeNo(value: string | undefined | null): boolean {
   if (!value) return false;
   const v = value.trim().toUpperCase();
@@ -108,14 +106,6 @@ export function getVoucherEvidenceState(
 // everything else inside `data` — the Apps Script doPost rule).
 // -------------------------------------------------------------
 
-function getSessionPin(): string {
-  try {
-    return sessionStorage.getItem('gvtiw_active_session_pin') || '';
-  } catch {
-    return '';
-  }
-}
-
 export function isEvidenceAdmin(): boolean {
   try {
     return sessionStorage.getItem('gvtiw_session_role') !== 'guest';
@@ -125,18 +115,8 @@ export function isEvidenceAdmin(): boolean {
 }
 
 async function callEvidenceAction(action: string, data: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const webAppUrl = localStorage.getItem('gvtiw_admin_web_app_url') || DEFAULT_WEB_APP_URL;
-  const res = await fetch(webAppUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({
-      pin: getSessionPin(),
-      action,
-      command: action,
-      data,
-    }),
-  });
-  const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  const res = await appsScriptPost(action, data);
+  const json = res.json as Record<string, unknown> | null;
   if (!json || json.success !== true) {
     throw new Error(
       typeof json?.message === 'string' && json.message
@@ -181,6 +161,13 @@ const listeners = new Set<() => void>();
 
 function notify() {
   listeners.forEach((fn) => fn());
+}
+
+/** Drop the in-memory evidence index (called when the session locks). */
+export function resetPaymentEvidenceCache(): void {
+  cachedRecords = null;
+  cacheFailed = false;
+  cacheLoading = false;
 }
 
 export function refreshPaymentEvidence(): Promise<void> {

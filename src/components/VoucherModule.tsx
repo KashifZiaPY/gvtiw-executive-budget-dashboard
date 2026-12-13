@@ -6,6 +6,7 @@ import { CorporateDeleteVoucherModal } from './CorporateDeleteVoucherModal';
 import { BankChargeModal, isBankChargeVoucher, BankChargeSavePayload } from './BankChargeModal';
 import { formatPKR, toIsoDate, formatPakistaniDate, downloadCSVContent } from '../lib/formatters';
 import { notifySyncStatus, formatDeleteErrorMessage } from '../lib/voucherSync';
+import { appsScriptPost } from '../lib/appsScriptApi';
 import {
   Search,
   Filter,
@@ -155,27 +156,20 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
 
     // 1. Dispatch deleteLastVoucher to Google Apps Script Web App FIRST
     try {
-      const webAppUrl =
-        localStorage.getItem('gvtiw_admin_web_app_url') ||
-        'https://script.google.com/macros/s/AKfycbzUIXvBBY_rGOiDLLz5cR11mxpgVtdq8Wf4bYcUZ6e1R4VhyeUfN2t_EtGDsPd5jrcP/exec';
-      const activePin = getResolvedPin();
-
-      const requestPayload = {
-        pin: activePin,
-        action: 'deleteLastVoucher',
-        command: 'deleteLastVoucher',
-        srNo: targetSrNo,
-        voucherNo: targetVoucher.voucherNo,
-        bankAccount: targetVoucher.bankAccount,
-        accountHead: targetVoucher.accountHead,
-        chequeAmountNet: targetVoucher.chequeAmountNet,
-      };
-
-      const response = await fetch(webAppUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(requestPayload),
-      });
+      // Parameters nest inside `data`, so the server now receives srNo
+      // and its strict-LIFO check on the latest voucher actually runs
+      // (the old flat body arrived blank server-side).
+      const response = await appsScriptPost(
+        'deleteLastVoucher',
+        {
+          srNo: targetSrNo,
+          voucherNo: targetVoucher.voucherNo,
+          bankAccount: targetVoucher.bankAccount,
+          accountHead: targetVoucher.accountHead,
+          chequeAmountNet: targetVoucher.chequeAmountNet,
+        },
+        { pin: getResolvedPin() }
+      );
 
       if (!response.ok) {
         setIsDeletingVoucher(false);
@@ -184,13 +178,13 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
         return;
       }
 
-      const json = await response.json();
+      const json = response.json;
 
-      if (!json.success) {
+      if (!json?.success) {
         setIsDeletingVoucher(false);
-        const errMsg = json.message || json.error || 'Server rejected deletion request.';
+        const errMsg = json?.message || json?.error || 'Server rejected deletion request.';
         const lower = errMsg.toLowerCase();
-        let code = json.code;
+        let code = json?.code;
         if (!code) {
           if (lower.includes('unauthorized') || lower.includes('pin') || lower.includes('password')) {
             code = 'AUTH_FAILED';
@@ -269,9 +263,6 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
     isAmend: boolean
   ): Promise<{ success: boolean; code?: string; message?: string }> => {
     try {
-      const webAppUrl =
-        localStorage.getItem('gvtiw_admin_web_app_url') ||
-        'https://script.google.com/macros/s/AKfycbzUIXvBBY_rGOiDLLz5cR11mxpgVtdq8Wf4bYcUZ6e1R4VhyeUfN2t_EtGDsPd5jrcP/exec';
       const activePin = getResolvedPin();
 
       const todayISO = new Date().toISOString().split('T')[0];
@@ -319,57 +310,17 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
         description: savedVoucher.description,
       };
 
-      const queryParams = new URLSearchParams({
-        pin: activePin,
-        action: 'submitNewVoucher',
-        command: 'submitNewVoucher',
-      });
-      Object.entries(params).forEach(([key, val]) => {
-        if (val !== undefined && val !== null) {
-          queryParams.set(key, String(val));
-        }
-      });
+      // Single POST, parameters nested in `data`; no GET, no retry —
+      // a save whose outcome is unknown is never sent twice.
+      const postRes = await appsScriptPost('submitNewVoucher', params, { pin: activePin });
 
-      let json: any = null;
-      let callHandled = false;
-
-      // 1. Primary method: GET with query params (Identical to Admin Hub where amend is verified working)
-      try {
-        const getRes = await fetch(`${webAppUrl}?${queryParams.toString()}`, {
-          method: 'GET',
-        });
-        if (getRes.ok) {
-          json = await getRes.json();
-          callHandled = true;
-        }
-      } catch (getErr) {
-        // Fallback to POST
+      if (!postRes.ok) {
+        notifySyncStatus('failed');
+        return { success: false, code: 'NETWORK_ERROR', message: 'Network response was not ok' };
       }
 
-      // 2. Fallback: POST with plain text body (supplying data: params and ...params to satisfy GAS doPost)
-      if (!callHandled) {
-        const postPayload = JSON.stringify({
-          pin: activePin,
-          action: 'submitNewVoucher',
-          command: 'submitNewVoucher',
-          data: params,
-          ...params,
-        });
-
-        const postRes = await fetch(webAppUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: postPayload,
-        });
-
-        if (!postRes.ok) {
-          notifySyncStatus('failed');
-          return { success: false, code: 'NETWORK_ERROR', message: 'Network response was not ok' };
-        }
-
-        json = await postRes.json();
-      }
-      if (json.success) {
+      const json: any = postRes.json;
+      if (json?.success) {
         setVouchers((prev) => {
           let updated: MasterVoucher[];
           if (isAmend) {
@@ -387,9 +338,9 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
         notifySyncStatus('connected');
         return { success: true, message: json.message };
       } else {
-        const errMsg = json.message || json.error || 'Server rejected save.';
+        const errMsg = json?.message || json?.error || 'Server rejected save.';
         const lower = errMsg.toLowerCase();
-        let code = json.code;
+        let code = json?.code;
         if (!code) {
           if (lower.includes('unauthorized') || lower.includes('pin') || lower.includes('password')) code = 'AUTH_FAILED';
           else if (lower.includes('quota')) code = 'QUOTA_EXCEEDED';
@@ -442,9 +393,6 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
     };
 
     try {
-      const webAppUrl =
-        localStorage.getItem('gvtiw_admin_web_app_url') ||
-        'https://script.google.com/macros/s/AKfycbzUIXvBBY_rGOiDLLz5cR11mxpgVtdq8Wf4bYcUZ6e1R4VhyeUfN2t_EtGDsPd5jrcP/exec';
       const activePin = getResolvedPin();
 
       const isoBcDate = toIsoDate(date) || date;
@@ -503,55 +451,17 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
           };
 
       const actionName = isAmend ? 'submitNewVoucher' : 'recordDirectBankCharge';
-      const queryParams = new URLSearchParams({
-        pin: activePin,
-        action: actionName,
-        command: actionName,
-      });
-      Object.entries(params).forEach(([key, val]) => {
-        if (val !== undefined && val !== null) {
-          queryParams.set(key, String(val));
-        }
-      });
 
-      let json: any = null;
-      let callHandled = false;
+      // Single POST, parameters nested in `data`; no GET, no retry.
+      const postRes = await appsScriptPost(actionName, params, { pin: activePin });
 
-      // 1. Primary method: GET with query params
-      try {
-        const getRes = await fetch(`${webAppUrl}?${queryParams.toString()}`, {
-          method: 'GET',
-        });
-        if (getRes.ok) {
-          json = await getRes.json();
-          callHandled = true;
-        }
-      } catch (getErr) {
-        // Fallback to POST
+      if (!postRes.ok) {
+        notifySyncStatus('failed');
+        return { success: false, code: 'NETWORK_ERROR', message: 'Network response was not ok' };
       }
 
-      // 2. Fallback: POST with plain text body (including data: params)
-      if (!callHandled) {
-        const postRes = await fetch(webAppUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            pin: activePin,
-            action: actionName,
-            command: actionName,
-            data: params,
-            ...params,
-          }),
-        });
-
-        if (!postRes.ok) {
-          notifySyncStatus('failed');
-          return { success: false, code: 'NETWORK_ERROR', message: 'Network response was not ok' };
-        }
-
-        json = await postRes.json();
-      }
-      if (json.success) {
+      const json: any = postRes.json;
+      if (json?.success) {
         setVouchers((prev) => {
           let updated: MasterVoucher[];
           if (isAmend) {
@@ -571,9 +481,9 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
         notifySyncStatus('connected');
         return { success: true, message: json.message };
       } else {
-        const errMsg = json.message || json.error || 'Server rejected bank charge save.';
+        const errMsg = json?.message || json?.error || 'Server rejected bank charge save.';
         const lower = errMsg.toLowerCase();
-        let code = json.code;
+        let code = json?.code;
         if (!code) {
           if (lower.includes('unauthorized') || lower.includes('pin') || lower.includes('password')) code = 'AUTH_FAILED';
           else if (lower.includes('quota')) code = 'QUOTA_EXCEEDED';

@@ -9,6 +9,7 @@ import {
   AlertCircle,
   ShieldCheck,
 } from 'lucide-react';
+import { appsScriptPost } from '../lib/appsScriptApi';
 
 interface PinLockScreenProps {
   darkMode: boolean;
@@ -47,21 +48,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
     setPinError(null);
 
     try {
-      const webAppUrl =
-        localStorage.getItem('gvtiw_admin_web_app_url') ||
-        'https://script.google.com/macros/s/AKfycbzUIXvBBY_rGOiDLLz5cR11mxpgVtdq8Wf4bYcUZ6e1R4VhyeUfN2t_EtGDsPd5jrcP/exec';
-
-      const postPayload = JSON.stringify({
-        pin: cleanInput,
-        action: 'verifyPassword',
-        command: 'verifyPassword',
-      });
-
-      const response = await fetch(webAppUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: postPayload,
-      });
+      const response = await appsScriptPost('verifyPassword', {}, { pin: cleanInput });
 
       if (!response.ok) {
         setIsVerifying(false);
@@ -69,7 +56,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
         return;
       }
 
-      const json = await response.json();
+      const json = response.json;
       if (json && json.success) {
         const role: 'admin' | 'guest' = json.role === 'guest' ? 'guest' : 'admin';
         if (adminOnly && role !== 'admin') {

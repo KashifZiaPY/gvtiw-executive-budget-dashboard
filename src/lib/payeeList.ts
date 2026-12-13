@@ -1,5 +1,6 @@
 import { useEffect, useReducer } from 'react';
 import { MASTER_PAYEE_LIST, PayeeRecord } from '../data/voucherMasterLists';
+import { appsScriptPost, isGuestSession } from './appsScriptApi';
 
 // =============================================================
 // LIVE PAYEE LIST — fetched from the Apps Script backend action
@@ -10,15 +11,29 @@ import { MASTER_PAYEE_LIST, PayeeRecord } from '../data/voucherMasterLists';
 // returns nothing usable, or the backend action is unavailable.
 // =============================================================
 
-const DEFAULT_WEB_APP_URL =
-  'https://script.google.com/macros/s/AKfycbzUIXvBBY_rGOiDLLz5cR11mxpgVtdq8Wf4bYcUZ6e1R4VhyeUfN2t_EtGDsPd5jrcP/exec';
+// A guest (view-only) session never fetches payee identifiers and
+// never sees them: it gets the built-in names with NTN/CNIC stripped.
+// (The bundled list itself no longer carries identifier values; the
+// strip is kept explicit so a live admin list can never leak into a
+// guest session.)
+const STRIPPED_FALLBACK_PAYEES: PayeeRecord[] = MASTER_PAYEE_LIST.map((p) => ({
+  name: p.name,
+  ntn: '',
+  cnic: '',
+}));
 
 let livePayees: PayeeRecord[] | null = null;
 let inflight: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 
 export function getPayeeListSnapshot(): PayeeRecord[] {
+  if (isGuestSession()) return STRIPPED_FALLBACK_PAYEES;
   return livePayees ?? MASTER_PAYEE_LIST;
+}
+
+/** Drop the in-memory live list (called when the session locks). */
+export function resetPayeeListCache(): void {
+  livePayees = null;
 }
 
 function sanitizePayees(raw: unknown): PayeeRecord[] | null {
@@ -42,28 +57,13 @@ function sanitizePayees(raw: unknown): PayeeRecord[] | null {
 
 export function refreshPayeeList(): Promise<void> {
   if (inflight) return inflight;
+  // Guests never fetch payee identifiers.
+  if (isGuestSession()) return Promise.resolve();
   inflight = (async () => {
     try {
-      const webAppUrl =
-        localStorage.getItem('gvtiw_admin_web_app_url') || DEFAULT_WEB_APP_URL;
-      const res = await fetch(webAppUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          pin: (() => {
-            try {
-              return sessionStorage.getItem('gvtiw_active_session_pin') || '';
-            } catch {
-              return '';
-            }
-          })(),
-          action: 'getPayeeList',
-          command: 'getPayeeList',
-          data: {},
-        }),
-      });
+      const res = await appsScriptPost('getPayeeList', {});
       if (!res.ok) return;
-      const json = await res.json().catch(() => null);
+      const json = res.json;
       const clean = sanitizePayees(json?.payees ?? json?.data?.payees);
       if (clean) {
         livePayees = clean;

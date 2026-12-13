@@ -26,6 +26,9 @@ import { AnimatedSplashLogos } from './components/AnimatedSplashLogos';
 import { INITIAL_MASTER_VOUCHERS } from './data/cashBookData';
 import { AlertTriangle, Calculator, Landmark } from 'lucide-react';
 import { fetchDashboardPayload } from './lib/apiEngine';
+import { clearSensitiveCachesOnLock, purgeStoredAppsScriptEndpoint } from './lib/appsScriptApi';
+import { resetPayeeListCache } from './lib/payeeList';
+import { resetPaymentEvidenceCache } from './lib/paymentEvidence';
 
 export type ActiveModuleTab = 'DASHBOARD' | 'CASHBOOK' | 'VOUCHERS' | 'REPORTS' | 'ADMIN';
 
@@ -192,6 +195,9 @@ export default function App() {
     try {
       sessionStorage.removeItem('gvtiw_admin_session');
       localStorage.removeItem('gvtiw_admin_custom_pin');
+      // The Apps Script endpoint is fixed; drop any override an older
+      // version saved (the shared client also purges it on load/use).
+      purgeStoredAppsScriptEndpoint();
     } catch {
       // Safe fallback in restricted environments
     }
@@ -229,12 +235,16 @@ export default function App() {
     setIsUnlocked(false);
     setStoredPin('');
     setSessionRole('admin');
-    try {
-      sessionStorage.removeItem('gvtiw_active_session_pin');
-      sessionStorage.removeItem('gvtiw_session_role');
-    } catch {
-      // Safe fallback
-    }
+    // Locking leaves nothing sensitive behind: session PIN/role and
+    // every financial/CNIC local cache go (theme and logos stay),
+    // and so do the in-memory payee/evidence/dashboard copies. Data
+    // is fetched fresh after the next unlock. No idle lock.
+    clearSensitiveCachesOnLock();
+    resetPayeeListCache();
+    resetPaymentEvidenceCache();
+    setData(null);
+    setError(null);
+    setLoading(true);
   }, []);
 
   // Admin sections (Voucher Matrix, Admin Operations) need the Master PIN role;
@@ -556,17 +566,30 @@ export default function App() {
         {activeModule === 'ADMIN' && (
           <ModuleErrorBoundary moduleName="Admin Operations Hub">
             <section aria-label="Admin Operations Hub">
-              <AdminHubModule
-                darkMode={darkMode}
-                customGvtiwLogo={customGvtiwLogo}
-                customTevtaLogo={customTevtaLogo}
-                customGopLogo={customGopLogo}
-                isUnlocked={isAdmin}
-                onUnlock={(pin: string) => handleUnlock(pin, 'admin')}
-                onLock={handleLock}
-                storedPin={storedPin}
-                setStoredPin={setStoredPin}
-              />
+              {!isAdmin ? (
+                // Guest: AdminHub is not mounted at all, so its audit
+                // and backup effects (and its cached-data state) never
+                // run. The Master PIN here upgrades the session.
+                <PinLockScreen
+                  darkMode={darkMode}
+                  customGvtiwLogo={customGvtiwLogo}
+                  onUnlock={handleUnlock}
+                  adminOnly
+                  title="Admin & Operations Authentication"
+                />
+              ) : (
+                <AdminHubModule
+                  darkMode={darkMode}
+                  customGvtiwLogo={customGvtiwLogo}
+                  customTevtaLogo={customTevtaLogo}
+                  customGopLogo={customGopLogo}
+                  isUnlocked={isAdmin}
+                  onUnlock={(pin: string) => handleUnlock(pin, 'admin')}
+                  onLock={handleLock}
+                  storedPin={storedPin}
+                  setStoredPin={setStoredPin}
+                />
+              )}
             </section>
           </ModuleErrorBoundary>
         )}
