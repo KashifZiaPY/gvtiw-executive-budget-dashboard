@@ -32,16 +32,21 @@ export const DATA_HEALTH_EVENT = 'gvtiw_data_health_updated';
 type Saved = Record<string, Partial<DataSourceHealth>>;
 const sessionSuccess = new Set<string>();
 const sessionAttempt = new Set<string>();
+// Sources whose background read is in flight right now (load fix: the
+// private heads). This page session only, never persisted: while a
+// source is here it cannot claim live, however good its last read was,
+// because the figures on screen predate the read still landing.
+const sessionRefreshing = new Set<string>();
 /** Lock is a session boundary here too: the next login starts with no
  *  success or attempt claimed from the previous one, so an optional
  *  source nobody opened yet cannot raise a banner. */
-export function resetDataHealthSession(): void { sessionSuccess.clear(); sessionAttempt.clear(); }
+export function resetDataHealthSession(): void { sessionSuccess.clear(); sessionAttempt.clear(); sessionRefreshing.clear(); }
 function saved(): Saved { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { return {}; } }
 function persist(all: DataSourceHealth[]) {
   try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(all.map((s) => [s.id, s])))); } catch {}
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(DATA_HEALTH_EVENT));
 }
-export function getDataHealth(): DataSourceHealth[] {
+function healthBase(): DataSourceHealth[] {
   const old = saved();
   return DEFS.map(([id, label, required]) => {
     const source = {
@@ -62,8 +67,32 @@ export function getDataHealth(): DataSourceHealth[] {
     return source;
   });
 }
+export function getDataHealth(): DataSourceHealth[] {
+  return healthBase().map((s) => {
+    if (!sessionRefreshing.has(s.id)) return s;
+    // A read in flight is not live yet: last-good is demoted to stale
+    // (a never-loaded source keeps its seed/failed state), with the
+    // refreshing reason stated. Transient only — update() below
+    // persists healthBase(), so this demotion can never be written
+    // over the source's real recorded state by another source's sync.
+    return { ...s, state: s.state === 'live' ? 'stale' as const : s.state,
+      message: s.lastSuccessAt ? 'Refreshing — last good data shown until this read lands' : 'Refreshing — not loaded yet this session' };
+  });
+}
+function healthEvent() { if (typeof window !== 'undefined') window.dispatchEvent(new Event(DATA_HEALTH_EVENT)); }
+/** Mark sources whose background read just started (see above). */
+export function markDataRefreshing(ids: string[]): void {
+  ids.forEach((id) => { sessionRefreshing.add(id); sessionAttempt.add(id); }); healthEvent();
+}
+/** The read landed and was applied (or failed and recorded its own
+ *  problem): the recorded state speaks for itself again. */
+export function clearDataRefreshing(ids: string[]): void {
+  let changed = false;
+  ids.forEach((id) => { if (sessionRefreshing.delete(id)) changed = true; });
+  if (changed) healthEvent();
+}
 function update(id: string, patch: Partial<DataSourceHealth>) {
-  const all = getDataHealth().map((s) => s.id === id ? { ...s, ...patch } : s); persist(all);
+  const all = healthBase().map((s) => s.id === id ? { ...s, ...patch } : s); persist(all);
 }
 export function recordDataSuccess(id: string, rowCount: number | null = null) {
   sessionSuccess.add(id); sessionAttempt.add(id);

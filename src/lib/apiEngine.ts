@@ -24,9 +24,10 @@ import {
 } from '../data/initialData';
 import { syncLiveNsAndAaaHeadBudgets, getAaaHeadBudgetRows, isAaaBankAccount } from './headBalanceService';
 import { INITIAL_MASTER_VOUCHERS, MasterVoucher } from '../data/cashBookData';
-import { getDataHealth, hasCache, overallDataHealth, recordDataProblem, recordDataSuccess } from './dataHealth';
+import { clearDataRefreshing, getDataHealth, hasCache, markDataRefreshing, overallDataHealth, recordDataProblem, recordDataSuccess } from './dataHealth';
 import { stashCoreSnapshot, stashHeadsSnapshot } from './privateShadow';
-import { adaptHeadOpeningsRows, invalidatePrivateMemo, newPrivateCycleId, readPrivateSource, SOURCE_ROUTE, type PrivateReadOptions } from './privateTransport';
+import { adaptHeadOpeningsRows, invalidatePrivateMemo, newPrivateCycleId, peekPrivateMemo, readPrivateSource, SOURCE_ROUTE, type PrivateReadOptions } from './privateTransport';
+import { getSessionPin } from './appsScriptApi';
 
 const GOOGLE_SHEET_CSV_URL =
   'https://docs.google.com/spreadsheets/d/1wU3zS6BSrCJuFqio8Az7sKkCcwuTOSeJ8GRW7FhCRls/export?format=csv&gid=240736415';
@@ -468,7 +469,21 @@ export function nsUtilityPayments(sheetCombined: number, aaaGross: number): numb
   return pureNsPayments(sheetCombined, aaaGross);
 }
 
-export async function syncDirectFromGoogleSheet(accounts: AccountHead[]): Promise<{
+// The Dashboard sheet's raw response, fetched on its own so a cycle can
+// start it beside the public core instead of after it (load fix). Only
+// the network wait moves: syncDirectFromGoogleSheet still applies the
+// rows after vouchers, openings and budgets, in the exact old order,
+// and its existing loud guards (vouchers not live, AAA exceeding the
+// sheet) still keep last-good heads rather than show a wrong figure.
+async function fetchDashboardSheetText(): Promise<string> {
+  const gvizUrl =
+    'https://docs.google.com/spreadsheets/d/1wU3zS6BSrCJuFqio8Az7sKkCcwuTOSeJ8GRW7FhCRls/gviz/tq?tqx=out:json';
+  const res = await fetch(`${gvizUrl}&_t=${Date.now()}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
+}
+
+export async function syncDirectFromGoogleSheet(accounts: AccountHead[], prefetched?: Promise<string>): Promise<{
   changed: number;
   spotlight: string | null;
   latestTransactionTs: string | null;
@@ -476,11 +491,7 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[]): Promis
   rowCount: number;
 }> {
   try {
-    const gvizUrl =
-      'https://docs.google.com/spreadsheets/d/1wU3zS6BSrCJuFqio8Az7sKkCcwuTOSeJ8GRW7FhCRls/gviz/tq?tqx=out:json';
-    const res = await fetch(`${gvizUrl}&_t=${Date.now()}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const text = await res.text();
+    const text = await (prefetched ?? fetchDashboardSheetText());
     const match = text.match(/setResponse\((.*)\);/s);
     if (!match || !match[1]) throw new Error('Invalid dashboard response');
 
@@ -841,7 +852,21 @@ export function getLastGoodDashboardPayload(): DashboardResponse | null {
   };
 }
 
-export async function fetchDashboardPayload(options: { fresh?: boolean } = {}): Promise<DashboardResponse> {
+// The three switched head sources: one grouped private POST.
+const HEAD_SOURCE_IDS = ['head-openings', 'ns-heads', 'aaa-heads'] as const;
+
+// One dashboard cycle, exactly as Build A ran it, with two timing
+// options for the load fix below: skipHeads paints from the public
+// core plus whatever head caches already exist, without asking the
+// private heads at all; clearHeadsRefreshing ends the refreshing
+// demotion once the landed heads have been applied here, before the
+// payload's own status is computed. No figure, parser or apply order
+// differs between the phases.
+async function fetchDashboardCycle(cycle: {
+  privateOptions: PrivateReadOptions;
+  skipHeads?: boolean;
+  clearHeadsRefreshing?: boolean;
+}): Promise<DashboardResponse> {
   // 1. Try server endpoint first
   try {
     const res = await fetch('/api/dashboard');
@@ -852,7 +877,10 @@ export async function fetchDashboardPayload(options: { fresh?: boolean } = {}): 
     // server not present (static deploy) - use autonomous client engine
   }
 
-  // 2. Client-side autonomous ledger execution
+  // 2. Client-side autonomous ledger execution. The Dashboard sheet
+  // starts downloading now, beside the core; it is still applied last.
+  const dashboardText = fetchDashboardSheetText();
+  dashboardText.catch(() => {}); // the rejection is handled where it is awaited
   const accounts = getAccountsStore();
   const vouchers = getVouchersStore();
   const audits = getAuditsStore();
@@ -873,19 +901,21 @@ export async function fetchDashboardPayload(options: { fresh?: boolean } = {}): 
   }
 
   // PART 2 & PART 1: Concurrently fetch live head-wise opening balances and bank cashbook data.
-  // The private heads group runs in parallel with the public core; a fresh
-  // cycle (first load, Sync Now) shares one cycle id, so every caller in
-  // it — openings is asked for twice — uses the one fresh group read.
-  const privateOptions: PrivateReadOptions = options.fresh ? { fresh: true, cycleId: newPrivateCycleId() } : {};
+  // A fresh cycle (first load, Sync Now) shares one cycle id, so every
+  // caller in it — openings is asked for twice — uses the one fresh
+  // group read. The load fix's first phase skips the heads entirely
+  // (the duplicate openings ask inside the CashBook fetch included);
+  // its follow-up runs this same cycle whole, hitting the memo.
+  const privateOptions = cycle.privateOptions;
   let headOpeningMap: Record<string, number> = {};
   try {
     const [liveHeadOpenings] = await Promise.all([
-      fetchLiveHeadWiseOpeningBalances(privateOptions),
-      fetchLiveCashBookFromGoogleSheet(privateOptions).catch((err) => {
+      cycle.skipHeads ? Promise.resolve({} as Record<string, number>) : fetchLiveHeadWiseOpeningBalances(privateOptions),
+      fetchLiveCashBookFromGoogleSheet(privateOptions, { skipHeadOpenings: cycle.skipHeads }).catch((err) => {
         console.warn('Live voucher & cashbook sheet sync in fetchDashboardPayload:', err);
         return null;
       }),
-      syncLiveNsAndAaaHeadBudgets(privateOptions).catch((err) => {
+      cycle.skipHeads ? Promise.resolve(null) : syncLiveNsAndAaaHeadBudgets(privateOptions).catch((err) => {
         console.warn('Live NS and AAA head budget sync in fetchDashboardPayload:', err);
         return null;
       }),
@@ -901,7 +931,7 @@ export async function fetchDashboardPayload(options: { fresh?: boolean } = {}): 
   }
 
   // Live Sheet Sync
-  const syncResult = await syncDirectFromGoogleSheet(accounts);
+  const syncResult = await syncDirectFromGoogleSheet(accounts, dashboardText);
   if (syncResult.spotlight) {
     spotlight = syncResult.spotlight === 'A03302' ? 'A03302-AA' : syncResult.spotlight;
     localStorage.setItem(STORAGE_KEY_SPOTLIGHT, spotlight);
@@ -912,6 +942,9 @@ export async function fetchDashboardPayload(options: { fresh?: boolean } = {}): 
     applyLiveOpeningBalancesToAccounts(accounts, headOpeningMap);
   }
   if (syncResult.success || Object.keys(headOpeningMap).length) saveAccountsStore(accounts);
+  // The landed heads are applied now (or their failure is recorded):
+  // end the refreshing demotion before this payload claims any status.
+  if (cycle.clearHeadsRefreshing) clearDataRefreshing([...HEAD_SOURCE_IDS]);
 
   let liveMasterVouchers: MasterVoucher[] = [];
   try {
@@ -949,6 +982,59 @@ export async function fetchDashboardPayload(options: { fresh?: boolean } = {}): 
     recentAudits: audits.slice(0, 15),
     recentVouchers: vouchers.slice(0, 20),
   };
+}
+
+/**
+ * Load fix (timing only, after Build A): a dashboard cycle used to
+ * await the fresh private heads POST before anything could paint —
+ * splash on a browser with no last-good, a long refreshing label
+ * otherwise — and the Dashboard sheet only started after all of it.
+ *
+ * Now, when the caller can paint twice: the one grouped heads POST
+ * starts in the background, the first phase paints from the public
+ * core and Dashboard plus the head caches already on the browser
+ * (last-good, or the Dashboard sheet's own openings on a new browser)
+ * without awaiting or re-asking the heads, and the moment the heads
+ * settle one automatic follow-up runs the whole existing cycle again
+ * with the same private options — memo, failure cycle or cooldown
+ * answers the heads, so there is never a second POST — and its exact
+ * payload is what this returns. The caller therefore stays in flight
+ * (Syncing shown, polls held) until the heads are applied, and the
+ * heads cannot claim live in between (dataHealth refreshing demotion,
+ * so the first paint is honestly stale/seed, never Connected & Live).
+ *
+ * A routine cycle whose heads memo is still valid, a caller that
+ * cannot paint twice, no session PIN, or heads routed public all keep
+ * the single existing cycle. Lock or relogin mid-cycle paints and
+ * fetches nothing further. A failed heads read still gets its
+ * follow-up, so any source that did land is applied and the recorded
+ * problem stays loud; last-good heads are never erased.
+ */
+export async function fetchDashboardPayload(options: {
+  fresh?: boolean;
+  onFirstPaint?: (payload: DashboardResponse) => void;
+} = {}): Promise<DashboardResponse> {
+  const privateOptions: PrivateReadOptions = options.fresh ? { fresh: true, cycleId: newPrivateCycleId() } : {};
+  const pin = getSessionPin();
+  if (!options.onFirstPaint || !pin
+    || HEAD_SOURCE_IDS.some((id) => SOURCE_ROUTE[id] !== 'private')
+    || (!options.fresh && HEAD_SOURCE_IDS.every((id) => peekPrivateMemo(id)))) {
+    return fetchDashboardCycle({ privateOptions });
+  }
+  markDataRefreshing([...HEAD_SOURCE_IDS]);
+  const heads = Promise.all([
+    fetchLiveHeadWiseOpeningBalances(privateOptions).catch(() => ({} as Record<string, number>)),
+    syncLiveNsAndAaaHeadBudgets(privateOptions).catch(() => null),
+  ]);
+  try {
+    const first = await fetchDashboardCycle({ privateOptions, skipHeads: true });
+    if (getSessionPin() === pin) options.onFirstPaint(first);
+    await heads;
+    if (getSessionPin() !== pin) return first; // locked mid-cycle: the caller drops it
+    return await fetchDashboardCycle({ privateOptions, clearHeadsRefreshing: true });
+  } finally {
+    clearDataRefreshing([...HEAD_SOURCE_IDS]);
+  }
 }
 
 export async function submitVoucher(payload: {
@@ -1516,7 +1602,7 @@ export const STORAGE_KEY_LIVE_CASHBOOKS = 'gvtiw_live_cashbook_states_v3';
 export const STORAGE_KEY_LIVE_VOUCHERS = 'gvtiw_live_vouchers_v3';
 export const STORAGE_KEY_LIVE_SYNC_TS = 'gvtiw_live_cashbook_sync_ts_v3';
 
-export async function fetchLiveCashBookFromGoogleSheet(privateOptions: PrivateReadOptions = {}): Promise<{
+export async function fetchLiveCashBookFromGoogleSheet(privateOptions: PrivateReadOptions = {}, options: { skipHeadOpenings?: boolean } = {}): Promise<{
   success: boolean;
   cashBookStates: Record<BankAccountKey, CashBookAccountState>;
   vouchers: MasterVoucher[];
@@ -1699,8 +1785,11 @@ export async function fetchLiveCashBookFromGoogleSheet(privateOptions: PrivateRe
       newStates[key].reconciledBankBalance = newStates[key].openingBalance;
     }
 
-    // PART 2: Sync head-wise opening balances from "Account Heads" tab as well
-    try {
+    // PART 2: Sync head-wise opening balances from "Account Heads" tab as well.
+    // Skipped only in the load fix's first phase, whose whole point is
+    // painting before that private read lands; the follow-up cycle and
+    // every other caller run it exactly as before.
+    if (!options.skipHeadOpenings) try {
       const liveHeadOpenings = await fetchLiveHeadWiseOpeningBalances(privateOptions);
       if (liveHeadOpenings && Object.keys(liveHeadOpenings).length > 0) {
         storeLiveHeadOpenings(getAccountsStore(), liveHeadOpenings);

@@ -90,6 +90,9 @@ export default function App() {
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  // Load fix: the public core has painted but the private heads read
+  // is still landing, so the figures on screen are not fully live yet.
+  const [headsPending, setHeadsPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Custom Logo State (Persisted in browser localStorage & Server Sync, with built-in official fallbacks)
@@ -237,7 +240,12 @@ export default function App() {
     }
   }, []);
 
+  const pollRef = useRef({ sequence: 0, inFlight: false, failures: 0, nextAt: 0 });
   const handleLock = useCallback(() => {
+    // An in-flight cycle belongs to the old session: its first paint
+    // and its final payload are both dropped, never shown or kept.
+    pollRef.current.sequence++; pollRef.current.inFlight = false;
+    setHeadsPending(false); setIsRefreshing(false);
     setIsUnlocked(false);
     setStoredPin('');
     setSessionRole('admin');
@@ -261,7 +269,6 @@ export default function App() {
   const isAdmin = isUnlocked && sessionRole === 'admin';
 
   // Fetch Dashboard State from High-Performance Backend or Autonomous Engine
-  const pollRef = useRef({ sequence: 0, inFlight: false, failures: 0, nextAt: 0 });
   const fetchDashboardData = useCallback(async (isSilent = false) => {
     if (isSilent && (pollRef.current.inFlight || document.hidden || Date.now() < pollRef.current.nextAt)) return;
     const sequence = ++pollRef.current.sequence; pollRef.current.inFlight = true;
@@ -269,8 +276,18 @@ export default function App() {
     try {
       // First load, Sync Now and retry are fresh (memo, cooldown and
       // backend cache bypassed, backoff already bypassed above); the
-      // silent poll is routine and reuses the private memo.
-      const json = await fetchDashboardPayload({ fresh: !isSilent });
+      // silent poll is routine and reuses the private memo. Load fix:
+      // the public core paints as soon as it lands, labelled not fully
+      // live, while this call stays in flight — Syncing shown, polls
+      // held — until the private heads land and the follow-up cycle
+      // returns the exact payload.
+      const json = await fetchDashboardPayload({
+        fresh: !isSilent,
+        onFirstPaint: (first) => {
+          if (sequence !== pollRef.current.sequence) return;
+          setData(first); setError(null); setHeadsPending(true);
+        },
+      });
       if (sequence !== pollRef.current.sequence) return;
       setData(json);
       setError(null);
@@ -280,7 +297,7 @@ export default function App() {
       console.error('Error fetching dashboard:', err);
       setError(err.message || 'Error loading financial ledger');
     } finally {
-      if (sequence === pollRef.current.sequence) { pollRef.current.inFlight = false; setLoading(false); setIsRefreshing(false); }
+      if (sequence === pollRef.current.sequence) { pollRef.current.inFlight = false; setLoading(false); setIsRefreshing(false); setHeadsPending(false); }
     }
   }, []);
 
@@ -506,7 +523,11 @@ export default function App() {
       {/* MAIN ACTIVE MODULE CANVAS                                      */}
       {/* ------------------------------------------------------------- */}
       <DataHealthBanner />
-      {loading && (
+      {headsPending ? (
+        <div role="status" className="mx-4 mt-3 rounded-xl border-2 border-emerald-600 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-950">
+          Head openings &amp; budgets still refreshing — figures below are not fully live yet. They update automatically when that read lands.
+        </div>
+      ) : loading && (
         <div role="status" className="mx-4 mt-3 rounded-xl border-2 border-emerald-600 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-950">
           Last good data — refreshing…{data.lastSyncedAt ? ` Last good sync: ${new Date(data.lastSyncedAt).toLocaleString('en-GB')}.` : ''} Figures update when this session's first sync lands.
         </div>
