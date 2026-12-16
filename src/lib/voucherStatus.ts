@@ -25,6 +25,17 @@ export function isUnknownVoucherStatus(status: unknown): boolean {
   return !KNOWN.has(String(status ?? '').trim().toUpperCase());
 }
 export const CANCELLED_LABEL = 'CANCELLED — Not Paid';
+/** Original (never-paid) voucher amount for a CANCELLED row's labelled
+ *  audit detail: stored gross, else net + income tax + PRA — the same
+ *  fallback as the CashBook dim row (reportingEngine). Display/search
+ *  text only: never a money cell, total, or export number, so no screen
+ *  reading or manual spreadsheet SUM can count it as paid. */
+export function cancelledOriginalAmount(v: {
+  billAmountGross?: number | null; chequeAmountNet?: number | null;
+  incomeTaxAmount?: number | null; praAmount?: number | null;
+}): number {
+  return v.billAmountGross || (v.chequeAmountNet || 0) + (v.incomeTaxAmount || 0) + (v.praAmount || 0);
+}
 /** A stale derived-CashBook cache must not resurrect a cancelled
  *  voucher as a "standalone" payment: an entry naming a cancelled
  *  voucher (serial or Sr.#) is that voucher's leg, never standalone. */

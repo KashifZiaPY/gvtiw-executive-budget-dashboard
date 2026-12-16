@@ -30,7 +30,7 @@ import {
 import { AccountHeadDisplay } from './AccountHeadTag';
 import { PaymentEvidenceButton } from './PaymentEvidenceButton';
 import { usePaymentEvidenceIndex, getVoucherEvidenceState } from '../lib/paymentEvidence';
-import { activeVouchers, isCancelledVoucher } from '../lib/voucherStatus';
+import { activeVouchers, cancelledOriginalAmount, isCancelledVoucher } from '../lib/voucherStatus';
 
 interface VoucherModuleProps {
   darkMode: boolean;
@@ -536,19 +536,25 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
           const matchesPayee = v.payeeName.toLowerCase().includes(t);
           const matchesHead = v.accountHead.toLowerCase().includes(t);
           const matchesDesc = v.description.toLowerCase().includes(t);
-          const matchesCheque = v.chequeNoNet.toLowerCase().includes(t);
-          const matchesChequePra = (v.chequeNoPra || '').toLowerCase().includes(t);
-          const matchesChequeWht = (v.chequeNoIncomeTax || '').toLowerCase().includes(t);
+          // CANCELLED: nothing was paid, so no cheque text (net/PRA/WHT)
+          // may find it as if a cheque existed; number, payee, head,
+          // description, bill, status and the original amount still do.
+          const cancelled = isCancelledVoucher(v);
+          const matchesCheque = !cancelled && v.chequeNoNet.toLowerCase().includes(t);
+          const matchesChequePra = !cancelled && (v.chequeNoPra || '').toLowerCase().includes(t);
+          const matchesChequeWht = !cancelled && (v.chequeNoIncomeTax || '').toLowerCase().includes(t);
           const matchesNtn = v.ntnCnic.toLowerCase().includes(t);
           const matchesBill = (v.billNo || '').toLowerCase().includes(t);
           const matchesBillDate = (v.billDate || '').toLowerCase().includes(t);
         const matchesStatus = (isCancelledVoucher(v) ? 'cancelled — not paid' : (v.entryStatus || '').toLowerCase()).includes(t);
           // Amount search: the query's digits (commas/spaces ignored) must equal an
           // amount on the voucher — gross, net paid, PRA, income tax (WHT) or GST.
+          // CANCELLED matches its original amount only: a net/tax/GST figure
+          // was never paid or deducted, so it must not find the row.
           const queryDigits = searchTerm.replace(/[\s,]/g, '');
           const matchesAmount =
             /^\d+$/.test(queryDigits) &&
-            [v.billAmountGross, v.chequeAmountNet, v.praAmount, v.incomeTaxAmount, v.gstAmount].some(
+            (cancelled ? [cancelledOriginalAmount(v)] : [v.billAmountGross, v.chequeAmountNet, v.praAmount, v.incomeTaxAmount, v.gstAmount]).some(
               (amt) => Number(amt) > 0 && String(Math.round(Number(amt))) === queryDigits
             );
           if (!matchesNo && !matchesPayee && !matchesHead && !matchesDesc && !matchesCheque && !matchesChequePra && !matchesChequeWht && !matchesNtn && !matchesBill && !matchesBillDate && !matchesStatus && !matchesAmount) {
@@ -560,7 +566,9 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
       .sort((a, b) => {
         let diff = 0;
         if (sortBy === 'srNo') diff = a.srNo - b.srNo;
-        else if (sortBy === 'amount') diff = a.chequeAmountNet - b.chequeAmountNet;
+        // Amount sort is Net Paid: a CANCELLED row paid nothing, so it
+        // sorts as 0, never ranked among payments by its stored net.
+        else if (sortBy === 'amount') diff = (isCancelledVoucher(a) ? 0 : a.chequeAmountNet) - (isCancelledVoucher(b) ? 0 : b.chequeAmountNet);
         else if (sortBy === 'date') diff = new Date(a.chequeDate).getTime() - new Date(b.chequeDate).getTime();
         return sortOrder === 'asc' ? diff : -diff;
       });
@@ -605,26 +613,37 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
       'Status',
     ];
 
-    const rows = filteredVouchers.map((v) => [
-      v.srNo,
-      `"${v.voucherNo}"`,
-      `"${v.payeeName}"`,
-      `"${v.ntnCnic}"`,
-      `"${v.billNo}"`,
-      v.billDate,
-      `"${v.accountHead}"`,
-      v.billAmountGross,
-      `"${v.chequeNoNet}"`,
-      v.chequeAmountNet,
-      v.praAmount,
-      `"${v.chequeNoPra}"`,
-      v.incomeTaxAmount,
-      `"${v.chequeNoIncomeTax}"`,
-      `"${v.description.replace(/"/g, '""')}"`,
-      `"${v.bankAccount}"`,
-      // Audit registry export: the retained row stays, never unlabelled as if paid.
-      isCancelledVoucher(v) ? '"CANCELLED — Not Paid"' : `"${v.entryStatus || ''}"`,
-    ]);
+    // Audit registry export: a CANCELLED row stays, but EVERY money and
+    // cheque cell is truly blank — gross included. A numeric gross, even
+    // beside a clear status, is silently counted by a manual spreadsheet
+    // SUM of that column; blank cells cannot be. The original amount is
+    // not lost: it rides as labelled Narration text (the CashBook dim-row
+    // pattern), and Status says CANCELLED — Not Paid.
+    const rows = filteredVouchers.map((v) => {
+      const cancelled = isCancelledVoucher(v);
+      const narration = cancelled
+        ? `CANCELLED — Not Paid · Original voucher amount Rs. ${cancelledOriginalAmount(v).toLocaleString('en-US', { maximumFractionDigits: 2 })} · ${v.description}`
+        : v.description;
+      return [
+        v.srNo,
+        `"${v.voucherNo}"`,
+        `"${v.payeeName}"`,
+        `"${v.ntnCnic}"`,
+        `"${v.billNo}"`,
+        v.billDate,
+        `"${v.accountHead}"`,
+        cancelled ? '' : v.billAmountGross,
+        cancelled ? '' : `"${v.chequeNoNet}"`,
+        cancelled ? '' : v.chequeAmountNet,
+        cancelled ? '' : v.praAmount,
+        cancelled ? '' : `"${v.chequeNoPra}"`,
+        cancelled ? '' : v.incomeTaxAmount,
+        cancelled ? '' : `"${v.chequeNoIncomeTax}"`,
+        `"${narration.replace(/"/g, '""')}"`,
+        `"${v.bankAccount}"`,
+        cancelled ? '"CANCELLED — Not Paid"' : `"${v.entryStatus || ''}"`,
+      ];
+    });
 
     const csvContent =
       [
@@ -852,24 +871,30 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
                         </span>
                       </td>
 
-                      {/* Gross Amount */}
+                      {/* Gross Amount. CANCELLED: dim original amount with its
+                          own label — audit detail, never a claimed figure. */}
                       <td className="py-3 px-3 text-right font-mono font-bold text-slate-400 border-r border-slate-700/50">
-                        {formatPKR(v.billAmountGross, false)}
+                        {cancelled ? (
+                          <>
+                            <span className="block italic font-medium text-slate-500">{formatPKR(cancelledOriginalAmount(v), false)}</span>
+                            <span className="block text-[9px] font-sans font-bold uppercase tracking-wide text-slate-500">Original — not paid</span>
+                          </>
+                        ) : formatPKR(v.billAmountGross, false)}
                       </td>
 
-                      {/* Net Cheque # */}
+                      {/* Net Cheque # — blank when CANCELLED: no cheque was paid. */}
                       <td className="py-3 px-3 text-center font-mono font-bold text-slate-300 border-r border-slate-700/50 text-[11px]">
-                        {v.chequeNoNet}
+                        {cancelled ? '' : v.chequeNoNet}
                       </td>
 
-                      {/* Net Paid Amount */}
+                      {/* Net Paid Amount — blank when CANCELLED, never green. */}
                       <td className="py-3 px-3 text-right font-mono font-black text-emerald-400 border-r border-slate-700/50 text-xs">
-                        {formatPKR(v.chequeAmountNet, false)}
+                        {cancelled ? '' : formatPKR(v.chequeAmountNet, false)}
                       </td>
 
                       {/* Tax Deductions Column */}
                       <td className="py-3 px-3 text-center border-r border-slate-700/50">
-                        {hasPra || hasWht ? (
+                        {cancelled ? '' : hasPra || hasWht ? (
                           <div className="flex flex-col items-center gap-0.5 text-[10px] font-mono">
                             {hasWht && (
                               <span className="text-rose-400 font-bold">

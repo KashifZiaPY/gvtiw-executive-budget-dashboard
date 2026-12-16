@@ -68,7 +68,7 @@ import { ExceptionsTieOut } from './ExceptionsTieOut';
 import { formatPKR, toIsoDate, formatPakistaniDate } from '../lib/formatters';
 import { notifySyncStatus, formatSaveErrorMessage, formatDeleteErrorMessage } from '../lib/voucherSync';
 import { appsScriptPost, pingAppsScriptEndpoint, APPS_SCRIPT_ENDPOINT } from '../lib/appsScriptApi';
-import { isCancelledVoucher } from '../lib/voucherStatus';
+import { cancelledOriginalAmount, isCancelledVoucher } from '../lib/voucherStatus';
 import { CancelVoucherDoor } from './CancelVoucherModal';
 
 interface AdminHubModuleProps {
@@ -1676,7 +1676,10 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
         (v.accountHead && v.accountHead.toLowerCase().includes(q)) ||
         (v.voucherNo && v.voucherNo.toLowerCase().includes(q)) ||
         (v.bankAccount && v.bankAccount.toLowerCase().includes(q)) ||
-        (v.chequeNoNet && v.chequeNoNet.toLowerCase().includes(q)) ||
+        // CANCELLED: no cheque was paid, so cheque text must not find it;
+        // its original amount (exact digits) still does, like the Matrix.
+        (!isCancelledVoucher(v) && v.chequeNoNet && v.chequeNoNet.toLowerCase().includes(q)) ||
+        (isCancelledVoucher(v) && /^\d+$/.test(q.replace(/[\s,]/g, '')) && cancelledOriginalAmount(v) > 0 && String(Math.round(cancelledOriginalAmount(v))) === q.replace(/[\s,]/g, '')) ||
         (v.chequeDate && v.chequeDate.toLowerCase().includes(q)) ||
         (v.ntnCnic && v.ntnCnic.toLowerCase().includes(q)) ||
         (isCancelledVoucher(v) ? 'cancelled — not paid' : (v.entryStatus || '').toLowerCase()).includes(q) ||
@@ -2527,6 +2530,7 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                           <td className="py-3 px-3 font-mono font-semibold text-indigo-600 dark:text-indigo-400">
                             {v.voucherNo}
                             {cancelled && <span className="mt-1 block w-fit rounded-full border border-rose-500 bg-rose-100 px-2 py-0.5 text-[9px] font-black tracking-wide text-rose-800">CANCELLED — Not Paid</span>}
+                            {cancelled && <span className="mt-1 block text-[10px] italic font-medium text-slate-500">Original {formatPKR(cancelledOriginalAmount(v))}</span>}
                           </td>
                           <td className="py-3 px-3 font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
                             {v.chequeDate || v.billDate || '-'}
@@ -2569,8 +2573,10 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                           <td className="py-3 px-3 text-slate-600 dark:text-slate-300 max-w-xs truncate">
                             {v.bankAccount}
                           </td>
+                          {/* Net Amount — blank when CANCELLED: nothing was paid;
+                              the dim original sits with the voucher number. */}
                           <td className="py-3 px-3 text-right font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                            {formatPKR(v.chequeAmountNet ?? v.billAmountGross ?? 0)}
+                            {cancelled ? '' : formatPKR(v.chequeAmountNet ?? v.billAmountGross ?? 0)}
                           </td>
                           <td className="py-3 px-3 text-center whitespace-nowrap">
                             {cancelled ? (
