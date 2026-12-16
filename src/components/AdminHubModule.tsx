@@ -69,7 +69,7 @@ import { formatPKR, toIsoDate, formatPakistaniDate } from '../lib/formatters';
 import { notifySyncStatus, formatSaveErrorMessage, formatDeleteErrorMessage } from '../lib/voucherSync';
 import { appsScriptPost, pingAppsScriptEndpoint, APPS_SCRIPT_ENDPOINT } from '../lib/appsScriptApi';
 import { isCancelledVoucher } from '../lib/voucherStatus';
-import { CancelVoucherModal } from './CancelVoucherModal';
+import { CancelVoucherDoor } from './CancelVoucherModal';
 
 interface AdminHubModuleProps {
   darkMode: boolean;
@@ -238,7 +238,7 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
 
   // Payment Approval Form (PAF) Print Modal State
   const [voucherForPAF, setVoucherForPAF] = useState<MasterVoucher | null>(null);
-  const [voucherToCancel, setVoucherToCancel] = useState<MasterVoucher | null>(null);
+  const [cancelDoorOpen, setCancelDoorOpen] = useState(false); // the ONE cancel door: More -> Cancel Unpaid Voucher, exact number
 
   // -------------------------------------------------------------
   // 6. BANK CHARGE FORM STATE
@@ -2400,6 +2400,21 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                   <div><div className="font-bold">Exceptions &amp; Tie-Out</div>
                   <div className="text-[10px] text-slate-400">Read-only control check — changes nothing</div></div>
                 </button>
+                <div className="h-px bg-slate-200 dark:bg-slate-800 my-1" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMoreMenuOpen(false);
+                    setCancelDoorOpen(true);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/60 flex items-center gap-2 cursor-pointer transition-all"
+                >
+                  <Ban className="w-4 h-4 text-rose-600" />
+                  <div>
+                    <div className="font-bold text-rose-700 dark:text-rose-300">Cancel Unpaid Voucher</div>
+                    <div className="text-[10px] text-slate-400">Rare, permanent — exact voucher number only</div>
+                  </div>
+                </button>
               </div>
             </>
           )}
@@ -2619,13 +2634,7 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                                 <span>PAF</span>
                               </button>
                               <PaymentEvidenceButton voucher={v} />
-                              <button
-                                onClick={() => setVoucherToCancel(v)}
-                                className="p-1.5 rounded-lg border border-rose-400 text-rose-700 dark:text-rose-300 hover:bg-rose-50 cursor-pointer transition-all"
-                                title={`Cancel Voucher #${v.srNo} unpaid (permanent, reason in Audit Log)`}
-                              >
-                                <Ban className="w-3.5 h-3.5" />
-                              </button>
+                              {/* No row cancel button: More → Cancel Unpaid Voucher (exact number) is the one door. */}
                               </>)}
                             </div>
                           </td>
@@ -3697,11 +3706,12 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
       {/* ------------------------------------------------------------- */}
       {/* 21.10 PAYMENT APPROVAL FORM (PAF) MODAL (A4 PRINT & EXPORT)    */}
       {/* ------------------------------------------------------------- */}
-      {voucherToCancel && (
-        <CancelVoucherModal
-          voucher={voucherToCancel}
-          onClose={() => setVoucherToCancel(null)}
+      {cancelDoorOpen && (
+        <CancelVoucherDoor
+          onClose={() => setCancelDoorOpen(false)}
+          onFreshVouchers={(fresh) => setVouchers(fresh)}
           onCancelled={(c) => setVouchers((prev) => prev.map((x) => x.srNo === c.srNo ? c : x))}
+          lastBackupTimestamp={lastBackupTimestamp}
         />
       )}
       {voucherForPAF && (

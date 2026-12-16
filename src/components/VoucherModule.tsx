@@ -26,14 +26,11 @@ import {
   Trash2,
   Landmark,
   AlertTriangle,
-  Ban,
 } from 'lucide-react';
 import { AccountHeadDisplay } from './AccountHeadTag';
 import { PaymentEvidenceButton } from './PaymentEvidenceButton';
 import { usePaymentEvidenceIndex, getVoucherEvidenceState } from '../lib/paymentEvidence';
 import { activeVouchers, isCancelledVoucher } from '../lib/voucherStatus';
-import { isGuestSession } from '../lib/appsScriptApi';
-import { CancelVoucherModal } from './CancelVoucherModal';
 
 interface VoucherModuleProps {
   darkMode: boolean;
@@ -101,7 +98,6 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
   const [voucherToDelete, setVoucherToDelete] = useState<MasterVoucher | null>(null);
   const [isDeletingVoucher, setIsDeletingVoucher] = useState(false);
   const [deleteErrorMsg, setDeleteErrorMsg] = useState<string | null>(null);
-  const [voucherToCancel, setVoucherToCancel] = useState<MasterVoucher | null>(null);
 
   const handleOpenNewEntry = () => {
     setVoucherToAmend(null);
@@ -932,16 +928,7 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
                               <span>Delete</span>
                             </button>
                           )}
-                          {!isGuestSession() && (
-                            <button
-                              onClick={() => setVoucherToCancel(v)}
-                              className="px-2.5 py-1.5 border border-rose-400 text-rose-700 dark:text-rose-300 font-bold text-[10px] rounded-lg shadow-xs flex items-center gap-1 transition-all cursor-pointer"
-                              title="Cancel this voucher unpaid (permanent, reason in Audit Log)"
-                            >
-                              <Ban className="w-3 h-3" />
-                              <span>Cancel unpaid</span>
-                            </button>
-                          )}
+                          {/* No row cancel button: the one door is Admin Operations → More → Cancel Unpaid Voucher (exact number). */}
                           </>)}
                         </div>
                       </td>
@@ -1023,13 +1010,6 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
         darkMode={darkMode}
       />
 
-      {voucherToCancel && (
-        <CancelVoucherModal
-          voucher={voucherToCancel}
-          onClose={() => setVoucherToCancel(null)}
-          onCancelled={(c) => setVouchers((prev) => prev.map((x) => x.srNo === c.srNo ? c : x))}
-        />
-      )}
 
     </div>
   );

@@ -725,6 +725,7 @@ export interface CashBookExportGroup {
     receipts: number;
     payments: number;
     balance: number;
+    isCancelled?: boolean;
     billNo?: string;
     billDate?: string;
   }>;
@@ -738,7 +739,7 @@ export interface CashBookExportParams {
   closingBalance: number;
   groups: CashBookExportGroup[];
   filename: string;
-  filtered?: { criteriaText: string; visibleCount: number; totalCount: number };
+  filtered?: { criteriaText: string; visibleCount: number; totalCount: number; visibleLabel?: string; totalLabel?: string };
 }
 
 export async function exportCashBookStatementExcel(p: CashBookExportParams): Promise<void> {
@@ -765,7 +766,7 @@ export async function exportCashBookStatementExcel(p: CashBookExportParams): Pro
   if (p.filtered) {
     ws.mergeCells('A3:J3');
     const w = ws.getCell('A3');
-    w.value = `FILTERED EXTRACT — NOT THE COMPLETE STATEMENT (${p.filtered.visibleCount} OF ${p.filtered.totalCount} ENTRIES) • Filters: ${p.filtered.criteriaText}`;
+    w.value = `FILTERED EXTRACT — NOT THE COMPLETE STATEMENT (${p.filtered.visibleLabel ? `${p.filtered.visibleLabel} of ${p.filtered.totalLabel}` : `${p.filtered.visibleCount} OF ${p.filtered.totalCount} ENTRIES`}) • Filters: ${p.filtered.criteriaText}`;
     w.font = { name: 'Arial', size: 9.5, bold: true, color: { argb: '92400E' } };
     w.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFBEB' } };
     w.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
@@ -835,10 +836,18 @@ export async function exportCashBookStatementExcel(p: CashBookExportParams): Pro
       row.getCell(4).value = r.paidToBy;
       row.getCell(5).value = r.accountHead;
       row.getCell(6).value = r.particulars;
-      row.getCell(7).value = r.chequeNo;
-      row.getCell(8).value = r.receipts;
-      row.getCell(9).value = r.payments;
-      row.getCell(10).value = r.balance;
+      // Cancelled display row: money cells truly empty (SUM ignores
+      // them), dim grey italic, amount only inside the narration text.
+      row.getCell(7).value = r.isCancelled ? null : r.chequeNo;
+      row.getCell(8).value = r.isCancelled ? null : r.receipts;
+      row.getCell(9).value = r.isCancelled ? null : r.payments;
+      row.getCell(10).value = r.isCancelled ? null : r.balance;
+      if (r.isCancelled) {
+        for (let c = 1; c <= 10; c++) {
+          row.getCell(c).font = { name: 'Arial', size: 9.5, italic: true, color: { argb: '64748B' } };
+          row.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'F8FAFC' } };
+        }
+      }
 
       [8, 9, 10].forEach((c) => {
         row.getCell(c).numFmt = NUM_FORMAT_CURRENCY;
@@ -861,7 +870,7 @@ export async function exportCashBookStatementExcel(p: CashBookExportParams): Pro
   // Grand Totals
   const totRow = ws.getRow(currRow);
   ws.mergeCells(`A${currRow}:G${currRow}`);
-  totRow.getCell(1).value = p.filtered ? `FILTERED TOTALS — VISIBLE ENTRIES ONLY (${p.filtered.visibleCount} OF ${p.filtered.totalCount})` : 'GRAND TOTALS (Rs.)';
+  totRow.getCell(1).value = p.filtered ? `FILTERED TOTALS — VISIBLE ENTRIES ONLY (${p.filtered.visibleLabel ? `${p.filtered.visibleLabel} of ${p.filtered.totalLabel}` : `${p.filtered.visibleCount} OF ${p.filtered.totalCount}`})` : 'GRAND TOTALS (Rs.)';
   totRow.getCell(1).font = { name: 'Arial', size: 9.5, bold: true };
   totRow.getCell(1).alignment = { horizontal: 'right' };
 
@@ -915,6 +924,7 @@ export interface DigitalCashBookExportRow {
   receipts: number;
   payments: number;
   balance: number;
+  isCancelled?: boolean;
 }
 
 export interface DigitalCashBookExportParams {
@@ -994,7 +1004,7 @@ export async function exportDigitalCashBookExcel(p: DigitalCashBookExportParams)
   meta.value = [
     `${p.bankName} • ${p.branch}`,
     `Period: ${p.periodLabel}`,
-    `Records: ${p.rows.length}`,
+`Records: ${(() => { const m = p.rows.filter((r) => r.isCancelled).length; return m ? `${p.rows.length - m} transactions + ${m} cancelled (not paid)` : p.rows.length; })()}`,
     ...(p.sortLabel ? [`Sort: ${p.sortLabel}`] : []),
   ].join('    |    ');
   meta.font = { name: 'Arial', size: 9, bold: true, color: { argb: COLORS.TEXT_DARK } };
@@ -1079,18 +1089,22 @@ export async function exportDigitalCashBookExcel(p: DigitalCashBookExportParams)
       r.particulars,
       r.paidToBy,
       r.accountHead,
-      r.chequeNo || '—',
-      r.receipts > 0 ? r.receipts : null,
-      r.payments > 0 ? r.payments : null,
-      r.balance,
+      r.isCancelled ? null : r.chequeNo || '—',
+      r.isCancelled ? null : r.receipts > 0 ? r.receipts : null,
+      r.isCancelled ? null : r.payments > 0 ? r.payments : null,
+      r.isCancelled ? null : r.balance,
     ];
     values.forEach((value, cellIndex) => {
       const cell = row.getCell(cellIndex + 1);
       cell.value = value;
-      cell.font = { name: 'Arial', size: 9.5, color: { argb: COLORS.TEXT_DARK } };
+      cell.font = r.isCancelled
+        ? { name: 'Arial', size: 9.5, italic: true, color: { argb: '64748B' } }
+        : { name: 'Arial', size: 9.5, color: { argb: COLORS.TEXT_DARK } };
       cell.border = thinBorder;
       cell.alignment = { vertical: 'middle', wrapText: true };
-      if (index % 2 === 1) {
+      if (r.isCancelled) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'F8FAFC' } };
+      } else if (index % 2 === 1) {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.LIGHT_GRAY } };
       }
     });
@@ -1099,7 +1113,7 @@ export async function exportDigitalCashBookExcel(p: DigitalCashBookExportParams)
       row.getCell(c).numFmt = moneyFormat;
       row.getCell(c).alignment = { horizontal: 'right', vertical: 'middle' };
     });
-    row.getCell(11).font = { name: 'Arial', size: 9.5, bold: true, color: { argb: COLORS.TEXT_DARK } };
+    if (!r.isCancelled) row.getCell(11).font = { name: 'Arial', size: 9.5, bold: true, color: { argb: COLORS.TEXT_DARK } };
     const lines = Math.max(
       linesFor(r.particulars, 52),
       linesFor(r.paidToBy, 20),

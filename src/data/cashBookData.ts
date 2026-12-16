@@ -42,7 +42,10 @@ export interface CashBookEntry {
   receipts: number;
   payments: number;
   runningBalance: number;
-  entryType: 'PAYMENT' | 'RECEIPT' | 'TRANSFER' | 'BANK_CHARGE' | 'TAX_DEDUCTION';
+  entryType: 'PAYMENT' | 'RECEIPT' | 'TRANSFER' | 'BANK_CHARGE' | 'TAX_DEDUCTION' | 'CANCELLED';
+  /** Display-only cancelled voucher folio row (money fields null). */
+  isCancelled?: boolean;
+  voucherSrNo?: number;
 }
 
 export interface CashBookAccountState {

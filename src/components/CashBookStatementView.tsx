@@ -5,6 +5,7 @@ import {
   formatCurrency2Decimals,
   formatCashBookBillInfo,
   parseDateToTimestamp,
+  cashBookCountLabel,
 } from '../lib/reportingEngine';
 import {
   HeaderFilterButton,
@@ -40,6 +41,8 @@ export interface StatementFilteredExport {
   criteriaText: string;
   visibleCount: number;
   totalCount: number;
+  visibleLabel?: string;
+  totalLabel?: string;
   groups: Array<{ accountKey: string; rows: CashBookStatementRow[] }>;
 }
 
@@ -250,6 +253,9 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
   const rowPassesFilters = (r: CashBookStatementRow, acctKey?: string): boolean => {
     if (isOpeningRow(r)) return true; // opening row is always pinned
     if (isSpecialRow(r)) return !anyFilterActive; // statement subtotal/closing rows belong to the complete statement
+    // Cancelled display row: no amount/balance/cheque to test — any
+    // cheque text or range (min OR max-only) excludes it, never as 0.
+    if (r.isCancelled && (fltCheque || fltRecMin !== '' || fltRecMax !== '' || fltPayMin !== '' || fltPayMax !== '' || fltBalMin !== '' || fltBalMax !== '')) return false;
     if (fltMonths !== null && !fltMonths.has(monthLabelOf(r.date))) return false;
     if (fltHeadsKeys !== null && !fltHeadsKeys.has((r.accountHead || '').trim().toLowerCase()))
       return false;
@@ -267,7 +273,7 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
       if (fltTo && ts > parseDateToTimestamp(fltTo) + 86399999) return false;
     }
     if (fltType === 'RECEIPT' && !(r.receipts > 0)) return false;
-    if (fltType === 'PAYMENT' && !(r.payments > 0)) return false;
+    if (fltType === 'PAYMENT' && !(r.payments > 0) && !r.isCancelled) return false; // Payments Only finds the cancelled payment voucher; Receipts Only above excludes it
     if (fltAccts !== null && !(acctKey && fltAccts.has(acctKey))) return false;
     if (fltVoucher && !(r.voucherNo || '').toLowerCase().includes(fltVoucher.toLowerCase()))
       return false;
@@ -291,6 +297,8 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
     (n, g) => n + g.rows.filter((r) => !isSpecialRow(r)).length,
     0
   );
+  const allTxRows = data.groups.flatMap((g) => g.rows.filter((r) => !isSpecialRow(r)));
+  const hasCancelled = allTxRows.some((r) => r.isCancelled);
   const filteredReceiptsSum = visibleTxRows.reduce((s, r) => s + (r.receipts || 0), 0);
   const filteredPaymentsSum = visibleTxRows.reduce((s, r) => s + (r.payments || 0), 0);
 
@@ -368,7 +376,7 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
         const trs = rows
           .filter((r) => !isSpecialRow(r))
           .map(
-            (r) => `<tr>
+            (r) => `<tr${r.isCancelled ? ' class="cancelled"' : ''}>
               <td class="c">${srByRow.get(r) ?? ''}</td>
               <td>${r.date || ''}</td>
               <td class="c">${r.accountKey || ''}</td>
@@ -376,10 +384,10 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
               <td>${r.paidToBy || ''}</td>
               <td>${r.accountHead || ''}</td>
               <td>${r.particulars || ''}</td>
-              <td class="c">${r.chequeNo || ''}</td>
-              <td class="r">${r.receipts > 0 ? fmt(r.receipts) : '—'}</td>
-              <td class="r">${r.payments > 0 ? fmt(r.payments) : '—'}</td>
-              <td class="r b">${fmt(r.balance)}</td>
+              <td class="c">${r.isCancelled ? '—' : r.chequeNo || ''}</td>
+              <td class="r">${r.isCancelled ? '' : r.receipts > 0 ? fmt(r.receipts) : '—'}</td>
+              <td class="r">${r.isCancelled ? '' : r.payments > 0 ? fmt(r.payments) : '—'}</td>
+              <td class="r b">${r.isCancelled ? '' : fmt(r.balance)}</td>
             </tr>`
           )
           .join('');
@@ -407,6 +415,7 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
     td.c { text-align: center; }
     td.b { font-weight: bold; }
     tr.grp td { background: #0f172a; color: #fff; font-weight: bold; font-size: 9.5px; }
+    tr.cancelled td { background: #f8fafc; color: #64748b; font-style: italic; }
     tr.opening td { background: #f8fafc; font-weight: bold; }
     tr.totals td { background: #f1f5f9; font-weight: bold; border-top: 2px solid #0b3d2e; }
     .note { margin-top: 8px; font-size: 9px; color: #475569; }
@@ -448,7 +457,7 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
       </tr>
       ${bodyRows}
       <tr class="totals">
-        <td colspan="8" style="text-align:right;">FILTERED TOTALS — VISIBLE ENTRIES ONLY (${visibleTxRows.length} OF ${totalTxCount}):</td>
+        <td colspan="8" style="text-align:right;">FILTERED TOTALS — VISIBLE ENTRIES ONLY (${hasCancelled ? `${cashBookCountLabel(visibleTxRows)} of ${cashBookCountLabel(allTxRows)}` : `${visibleTxRows.length} OF ${totalTxCount}`}):</td>
         <td class="r">${fmt(filteredReceiptsSum)}</td>
         <td class="r">${fmt(filteredPaymentsSum)}</td>
         <td class="r">—</td>
@@ -517,6 +526,9 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
         darkMode ? 'bg-[#0a2b21] border-slate-700/80 text-white' : 'bg-white border-slate-300 text-slate-900'
       }`}
     >
+      {(data.warnings || []).map((w) => (
+        <div key={w} role="alert" className="border-2 border-amber-600 bg-amber-50 text-amber-950 rounded-xl p-3 text-xs font-black">⚠ {w}</div>
+      ))}
       {/* ------------------------------------------------------------- */}
       {/* 1. OFFICIAL INSTITUTIONAL HEADER WITH DUAL LOGOS              */}
       {/* ------------------------------------------------------------- */}
@@ -567,7 +579,7 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
             </div>
             <div>
               <span className="text-slate-400">Total Tx: </span>
-              <strong className="font-bold text-blue-600 dark:text-blue-400">{data.totalTransactionsCount}</strong>
+              <strong className="font-bold text-blue-600 dark:text-blue-400">{hasCancelled ? cashBookCountLabel(allTxRows) : data.totalTransactionsCount}</strong>
             </div>
           </div>
           <div className="w-14 h-14 rounded-full bg-slate-100 dark:bg-slate-800 p-1 flex items-center justify-center shadow-sm border border-slate-200 dark:border-slate-700">
@@ -654,7 +666,11 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
           <span>Double-Entry Reconciled Cash Book</span>
           <span>•</span>
           <span>
-            {anyFilterActive
+            {hasCancelled
+              ? anyFilterActive
+                ? `Showing ${cashBookCountLabel(visibleTxRows)} of ${cashBookCountLabel(allTxRows)}`
+                : cashBookCountLabel(allTxRows)
+              : anyFilterActive
               ? `Showing ${visibleTxRows.length} of ${totalTxCount} Line Items`
               : `${data.allRows.length} Total Line Items`}
           </span>
@@ -706,6 +722,8 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
                       criteriaText,
                       visibleCount: visibleTxRows.length,
                       totalCount: totalTxCount,
+                      visibleLabel: hasCancelled ? cashBookCountLabel(visibleTxRows) : undefined,
+                      totalLabel: hasCancelled ? cashBookCountLabel(allTxRows) : undefined,
                       groups: visibleByGroup.map(({ group, rows }) => ({
                         accountKey: group.accountKey,
                         rows: rows.filter((r) => !isSpecialRow(r)),
@@ -1289,6 +1307,7 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
                       (r.particulars && r.particulars.trim().toLowerCase().includes('bank charge'))
                     );
                     const canShowPAF = Boolean(
+                      !r.isCancelled &&
                       !isReceipt &&
                       !isBankCharge &&
                       r.voucherNo &&
@@ -1304,7 +1323,9 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
                       <tr
                         key={r.id}
                         className={`hover:bg-blue-500/10 transition-colors ${
-                          darkMode ? 'odd:bg-slate-950/40 even:bg-transparent' : 'odd:bg-slate-50/50 even:bg-white'
+                          r.isCancelled
+                            ? `italic [&_td]:text-slate-500 [&_span]:text-slate-500 [&_div]:text-slate-500 ${darkMode ? '[&_td]:text-slate-400 [&_span]:text-slate-400 [&_div]:text-slate-400 bg-slate-900/60' : 'bg-slate-100/80'}`
+                            : darkMode ? 'odd:bg-slate-950/40 even:bg-transparent' : 'odd:bg-slate-50/50 even:bg-white'
                         }`}
                       >
                         <td className="py-2 px-2 text-center font-mono font-bold text-slate-700 dark:text-slate-400 border-r border-slate-200 dark:border-slate-800/60">
@@ -1347,16 +1368,16 @@ export const CashBookStatementView: React.FC<CashBookStatementViewProps> = ({
                           </div>
                         </td>
                         <td className="py-2 px-2 text-center font-mono font-bold text-slate-950 dark:text-slate-200 text-[11px] border-r border-slate-200 dark:border-slate-800/60">
-                          {r.chequeNo}
+                          {r.isCancelled ? '—' : r.chequeNo}
                         </td>
                         <td className="py-2 px-3 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400 border-r border-slate-200 dark:border-slate-800/60">
-                          {isReceipt ? formatCurrency2Decimals(r.receipts) : '—'}
+                          {r.isCancelled ? '' : isReceipt ? formatCurrency2Decimals(r.receipts) : '—'}
                         </td>
                         <td className="py-2 px-3 text-right font-mono font-bold text-rose-600 dark:text-rose-400 border-r border-slate-200 dark:border-slate-800/60">
-                          {!isReceipt && r.payments > 0 ? formatCurrency2Decimals(r.payments) : '—'}
+                          {r.isCancelled ? '' : !isReceipt && r.payments > 0 ? formatCurrency2Decimals(r.payments) : '—'}
                         </td>
                         <td className="py-2 px-3 text-right font-mono font-black text-[#0b3d2e] dark:text-blue-200 border-r border-slate-200 dark:border-slate-800/60">
-                          {formatCurrency2Decimals(r.balance)}
+                          {r.isCancelled ? '' : formatCurrency2Decimals(r.balance)}
                         </td>
                         <td className="py-2 px-2 text-center whitespace-nowrap">
                           {canShowPAF ? (

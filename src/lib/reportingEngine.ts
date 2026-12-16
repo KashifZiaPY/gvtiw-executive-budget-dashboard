@@ -29,7 +29,13 @@ export interface CashBookStatementRow {
   receipts: number;
   payments: number;
   balance: number;
-  entryType?: 'OPENING' | 'RECEIPT' | 'PAYMENT' | 'SUBTOTAL' | 'GRAND_TOTAL' | 'CLOSING';
+  entryType?: 'OPENING' | 'RECEIPT' | 'PAYMENT' | 'CANCELLED' | 'SUBTOTAL' | 'GRAND_TOTAL' | 'CLOSING';
+  /** Display-only cancelled voucher row: inserted AFTER all financial
+   *  calculation, receipts/payments/balance are null (never 0), and the
+   *  original amount exists only as text inside the narration. */
+  isCancelled?: boolean;
+  /** Original voucher Sr.# (srNo above is the folio serial). */
+  voucherSrNo?: number;
   isOpening?: boolean;
   isSubtotal?: boolean;
   isGrandTotal?: boolean;
@@ -44,6 +50,7 @@ export interface CashBookAccountGroup {
   totalPayments: number;
   closingBalance: number;
   rows: CashBookStatementRow[];
+  cancelledCount?: number;
 }
 
 export interface CashBookStatementData {
@@ -62,6 +69,11 @@ export interface CashBookStatementData {
   isConsolidated: boolean;
   groups: CashBookAccountGroup[];
   allRows: CashBookStatementRow[];
+  /** Cancelled display rows included (never in totalTransactionsCount). */
+  cancelledCount?: number;
+  /** Loud cancelled-row problems (unknown bank, invalid date, identity
+   *  collision) — a cancelled voucher must never vanish silently. */
+  warnings?: string[];
 }
 
 export interface HeadExpenditureGroup {
@@ -137,7 +149,8 @@ export function resolveKnownBankKey(accountStr?: string): BankAccountKey | null 
   return map[s] || null;
 }
 export function unknownBankWarning(vouchers: {bankAccount?: string; voucherNo?: string; srNo?: number; entryStatus?: string}[]): string {
-  // Active only: a CANCELLED row is in no bank report, so it warns nowhere.
+  // Active only. Cancelled unknown-bank rows get their own distinct
+  // CashBook warning from buildCancelledCashBookRows below.
   const bad = vouchers.filter(v => !isCancelledVoucher(v) && v.bankAccount?.trim() && !resolveKnownBankKey(v.bankAccount));
   return bad.length ? `UNKNOWN BANK — ${bad.length} voucher(s) excluded from bank reports, never booked to NS: ${bad.map(v=>`${v.voucherNo||('Sr '+v.srNo)} (${v.bankAccount})`).join('; ')}` : '';
 }
@@ -451,6 +464,186 @@ export function hasValidChequeNo(chq?: string): boolean {
   return true;
 }
 
+
+// =============================================================
+// CANCELLED CASHBOOK DISPLAY ROW (2026-12-16, Kashif approved)
+// One dim row per cancelled voucher so the voucher-number sequence
+// he copies into the hard CashBook has no unexplained gap. It is
+// NOT a transaction: built pure from the voucher list, inserted in
+// generateCashBookStatementData only AFTER opening, running
+// balances and totals are fixed from financial items, and never
+// added to buildRawCashBookItems (balanceEngine / Director opening
+// / period counts) or any cached/persisted state. Receipts,
+// payments and balance are null; the original gross is narration
+// TEXT only, so no renderer, SUM formula or manual total can pick
+// it up. No cheque, reason, cancellation date, NTN/CNIC or
+// pre-entry balance ever travels with the row.
+// =============================================================
+
+export function cashBookCountLabel(rows: { isCancelled?: boolean }[]): string {
+  const m = (rows || []).filter((r) => r.isCancelled).length;
+  const n = (rows || []).length - m;
+  return m ? `${n} transactions + ${m} cancelled (not paid)` : `${n} transactions`;
+}
+
+const normVoucherNo = (s?: string) => String(s || '').trim().toUpperCase().replace(/\s+/g, ' ');
+const cmpVoucherNo = (a?: string, b?: string) =>
+  normVoucherNo(a).localeCompare(normVoucherNo(b), undefined, { numeric: true, sensitivity: 'base' });
+
+export function buildCancelledCashBookRows(
+  vouchers: MasterVoucher[],
+  targetKeys?: BankAccountKey[]
+): { rowsByBank: Record<BankAccountKey, CashBookStatementRow[]>; warnings: string[] } {
+  const rowsByBank: Record<BankAccountKey, CashBookStatementRow[]> = {
+    NS: [], PF: [], FC: [], SEC: [], SC: [], AA: [],
+  };
+  const warnings: string[] = [];
+  const all = vouchers || [];
+  const cancelled = all.filter(isCancelledVoucher);
+  if (!cancelled.length) return { rowsByBank, warnings };
+  const active = activeVouchers(all);
+  const label = (v: MasterVoucher) => v.voucherNo?.trim() || `Sr.# ${v.srNo}`;
+
+  // Unknown/blank bank: exact resolver only, never guessed to NS, and
+  // never silent — this warning shows on every CashBook because the
+  // row belongs to no book that could carry it.
+  const known: Array<{ v: MasterVoucher; key: BankAccountKey }> = [];
+  for (const v of cancelled) {
+    const key = resolveKnownBankKey(v.bankAccount);
+    if (!key) {
+      warnings.push(
+        `CANCELLED VOUCHER NOT SHOWN IN ANY CASHBOOK — unknown bank: ${label(v)} (Sr.# ${v.srNo}, bank "${(v.bankAccount || '').trim() || 'blank'}"). Fix the bank account on the voucher row; it was not guessed into NS.`
+      );
+    } else if (!targetKeys || targetKeys.includes(key)) {
+      known.push({ v, key });
+    }
+  }
+
+  // Identity = bank + Sr.# + normalized voucher number. Byte-identical
+  // duplicates collapse to one; any collision with an active voucher
+  // or a different cancelled identity (same Sr.# or same number)
+  // suppresses the row and warns — Exceptions already flags the
+  // duplicate itself, and a dim row must not paper over it.
+  const fingerprint = (v: MasterVoucher) =>
+    JSON.stringify([
+      v.srNo, normVoucherNo(v.voucherNo), v.payeeName, v.billNo, v.billDate,
+      v.chequeDate, v.chequeAmountNet, v.accountHead, v.praAmount,
+      v.incomeTaxAmount, v.billAmountGross, v.description, v.bankAccount,
+    ]);
+  const byIdentity = new Map<string, { v: MasterVoucher; key: BankAccountKey; conflict: boolean }>();
+  for (const item of known) {
+    const id = `${item.key}|${item.v.srNo}|${normVoucherNo(item.v.voucherNo)}`;
+    const seen = byIdentity.get(id);
+    if (!seen) byIdentity.set(id, { ...item, conflict: false });
+    else if (fingerprint(seen.v) !== fingerprint(item.v)) seen.conflict = true;
+  }
+  const unique = [...byIdentity.values()];
+  for (const { v, key, conflict } of unique) {
+    const no = normVoucherNo(v.voucherNo);
+    const hits = (x: MasterVoucher) =>
+      x.srNo === v.srNo || (!!no && normVoucherNo(x.voucherNo) === no);
+    const activeHit = active.some(hits);
+    const otherCancelled = cancelled.some(
+      (x) => x !== v && hits(x) &&
+        !(resolveKnownBankKey(x.bankAccount) === key && x.srNo === v.srNo &&
+          normVoucherNo(x.voucherNo) === no && fingerprint(x) === fingerprint(v))
+    );
+    if (conflict || activeHit || otherCancelled) {
+      warnings.push(
+        `CANCELLED VOUCHER ROW SUPPRESSED — identity collision: ${label(v)} (Sr.# ${v.srNo}, ${key}) shares its Sr.# or voucher number with ${activeHit ? 'an active voucher' : 'a different cancelled row'}. Resolve the duplicate (see Exceptions); no dim row is shown until then.`
+      );
+      continue;
+    }
+    // The date an active voucher would have used. Neither parseable =
+    // no row and a loud warning, never an invented July fallback.
+    const date = parseDateToTimestamp(v.chequeDate) ? v.chequeDate
+      : parseDateToTimestamp(v.billDate) ? v.billDate : '';
+    if (!date) {
+      warnings.push(
+        `CANCELLED VOUCHER NOT SHOWN IN THE ${key} CASHBOOK — no parseable cheque or bill date: ${label(v)} (Sr.# ${v.srNo}). No date was invented for it.`
+      );
+      continue;
+    }
+    // Original gross, narration text only (fallback net + income tax +
+    // PRA only when gross is 0). One row even for a multi-leg voucher,
+    // and the same uniform row for a hand-edited bank charge.
+    const gross = v.billAmountGross || (v.chequeAmountNet || 0) + (v.incomeTaxAmount || 0) + (v.praAmount || 0);
+    const amountText = Math.round(gross * 100) / 100;
+    const particulars = [
+      'CANCELLED — Not Paid',
+      `Original voucher amount Rs. ${amountText.toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+      (v.description || '').trim(),
+    ].filter(Boolean).join(' · ');
+    rowsByBank[key].push({
+      id: `${key}-CANCELLED-${v.srNo}-${no.replace(/[^A-Z0-9]+/g, '-')}`,
+      srNo: 0, // folio serial is assigned on insertion
+      voucherSrNo: v.srNo,
+      date,
+      accountKey: key,
+      voucherNo: v.voucherNo?.trim() || `V#${v.srNo}`,
+      paidToBy: v.payeeName || '',
+      accountHead: v.accountHead || '',
+      particulars,
+      billNo: v.billNo || '',
+      billDate: v.billDate || '',
+      chequeNo: '',
+      receipts: null,
+      payments: null,
+      balance: null,
+      entryType: 'CANCELLED',
+      isCancelled: true,
+    });
+  }
+  return { rowsByBank, warnings };
+}
+
+/**
+ * Anchored insertion: financial rows keep their exact relative order
+ * and every running balance (re-sorting with a blank-cheque row would
+ * make the comparator non-transitive). Each cancelled row goes into
+ * its date block after the last same-date payment with a lower
+ * voucher number, else before the first higher one; no payments that
+ * date = end of the date block; no rows that date = by date between
+ * blocks. Multiple cancelled on one date: voucher number, then Sr.#.
+ * Ledger chronology wins over forcing adjacent numbers together.
+ * The folio Sr.# is consumed, so rows below shift by one.
+ */
+export function insertCancelledCashBookRows(
+  financialRows: CashBookStatementRow[],
+  cancelledRows: CashBookStatementRow[]
+): CashBookStatementRow[] {
+  const result = [...financialRows];
+  const ts = (r: CashBookStatementRow) => parseDateToTimestamp(r.date);
+  const cancelledCmp = (a: CashBookStatementRow, b: CashBookStatementRow) =>
+    cmpVoucherNo(a.voucherNo, b.voucherNo) || (a.voucherSrNo || 0) - (b.voucherSrNo || 0);
+  const sorted = [...(cancelledRows || [])].sort(
+    (a, b) => ts(a) - ts(b) || cancelledCmp(a, b)
+  );
+  for (const c of sorted) {
+    const fin = result
+      .map((r, i) => ({ r, i }))
+      .filter((x) => !x.r.isCancelled);
+    const sameDate = fin.filter((x) => ts(x.r) === ts(c));
+    const payments = sameDate.filter((x) => x.r.entryType === 'PAYMENT' || (x.r.payments || 0) > 0);
+    const lower = payments.filter((x) => cmpVoucherNo(x.r.voucherNo, c.voucherNo) < 0);
+    const higher = payments.filter((x) => cmpVoucherNo(x.r.voucherNo, c.voucherNo) > 0);
+    let idx: number;
+    if (lower.length) idx = Math.max(...lower.map((x) => x.i)) + 1;
+    else if (higher.length) idx = Math.min(...higher.map((x) => x.i));
+    else if (sameDate.length) idx = Math.max(...sameDate.map((x) => x.i)) + 1;
+    else {
+      const earlier = fin.filter((x) => ts(x.r) < ts(c));
+      idx = earlier.length ? Math.max(...earlier.map((x) => x.i)) + 1 : 0;
+    }
+    while (
+      idx < result.length && result[idx].isCancelled &&
+      (ts(result[idx]) < ts(c) || (ts(result[idx]) === ts(c) && cancelledCmp(result[idx], c) < 0))
+    ) idx++;
+    result.splice(idx, 0, c);
+  }
+  return result.map((r, i) => ({ ...r, srNo: i + 1 }));
+}
+
 /**
  * Decomposes master vouchers and receipts into atomic cashbook transaction items
  */
@@ -657,11 +850,16 @@ export function generateCashBookStatementData(
 
   const groups: CashBookAccountGroup[] = [];
   const allRows: CashBookStatementRow[] = [];
+  // Display-only cancelled rows + their loud warnings. Built pure from
+  // the voucher list; inserted per group only after that group's
+  // opening, running balances and totals are fixed below.
+  const cancelledBuilt = buildCancelledCashBookRows(vouchers, targetKeys);
 
   let grandOpening = 0;
   let grandReceipts = 0;
   let grandPayments = 0;
   let totalTxCount = 0;
+  let totalCancelledCount = 0;
 
   for (const key of targetKeys) {
     const meta: BankAccountMetadata = INSTITUTIONAL_BANK_ACCOUNTS[key] || {
@@ -734,13 +932,24 @@ export function generateCashBookStatementData(
         entryType: item.receipts > 0 ? 'RECEIPT' : 'PAYMENT',
       };
       groupRows.push(row);
-      allRows.push(row);
     }
 
     const accClosing = Math.round(runningBal * 100) / 100;
 
+    // POST-CALCULATION insertion: period-scoped by the cancelled
+    // voucher's own date (To inclusive), never in opening, totals or
+    // any running balance. A cancelled-only period/account therefore
+    // shows the dim row with opening = closing instead of vanishing.
+    const inPeriodCancelled = (cancelledBuilt.rowsByBank[key] || []).filter((r) => {
+      const dTs = parseDateToTimestamp(r.date);
+      return !(fromTs > 0 && dTs < fromTs) && dTs <= toTs;
+    });
+    const finalRows = inPeriodCancelled.length
+      ? insertCancelledCashBookRows(groupRows, inPeriodCancelled)
+      : groupRows;
+
     // Only include groups with either transactions, opening balance, or when explicitly selected
-    if (!isConsolidated || groupRows.length > 0 || Math.abs(effectiveOpening) > 0) {
+    if (!isConsolidated || finalRows.length > 0 || Math.abs(effectiveOpening) > 0) {
       groups.push({
         accountKey: key,
         meta,
@@ -748,13 +957,16 @@ export function generateCashBookStatementData(
         totalReceipts: Math.round(accReceipts * 100) / 100,
         totalPayments: Math.round(accPayments * 100) / 100,
         closingBalance: accClosing,
-        rows: groupRows,
+        rows: finalRows,
+        cancelledCount: inPeriodCancelled.length,
       });
+      allRows.push(...finalRows);
 
       grandOpening += effectiveOpening;
       grandReceipts += accReceipts;
       grandPayments += accPayments;
-      totalTxCount += groupRows.length;
+      totalTxCount += groupRows.length; // transactions only, never dim rows
+      totalCancelledCount += inPeriodCancelled.length;
     }
   }
 
@@ -791,6 +1003,8 @@ export function generateCashBookStatementData(
     isConsolidated,
     groups,
     allRows,
+    cancelledCount: totalCancelledCount,
+    warnings: cancelledBuilt.warnings,
   };
 }
 
@@ -1669,6 +1883,32 @@ export function generateOfficialStatementPrintHtml(params: {
     }
 
     for (const r of group.rows) {
+      if (r.isCancelled) {
+        // Dim display row: cheque dash, money cells truly blank (never
+        // 0.00, never a repeated balance). Flag-driven only, so Head
+        // output (which never carries the flag) stays byte-identical.
+        rowsHtml += `
+        <tr style="border-bottom: 1px solid #e2e8f0; background-color: #f8fafc; color: #64748b; font-style: italic;">
+          <td style="text-align: center; padding: 4px; border: 1px solid #cbd5e1; font-family: monospace; color: #64748b;">${globalSr++}</td>
+          <td style="padding: 4px; border: 1px solid #cbd5e1; white-space: nowrap; font-family: monospace; color: #64748b;">${r.date}</td>
+          <td style="text-align: center; padding: 4px; border: 1px solid #cbd5e1;">
+            <span style="background-color: #f1f5f9; border: 1px solid #cbd5e1; color: #64748b; padding: 1px 5px; border-radius: 3px; font-size: 8px; font-weight: bold;">${r.accountKey}</span>
+          </td>
+          <td style="padding: 4px; border: 1px solid #cbd5e1; font-family: monospace; font-weight: 800; color: #64748b; white-space: nowrap;">${r.voucherNo}</td>
+          <td style="padding: 4px; border: 1px solid #cbd5e1; color: #64748b;">${r.paidToBy}</td>
+          <td style="padding: 4px; border: 1px solid #cbd5e1; font-size: 8.5px; color: #64748b;">${formatHeadToHtml(r.accountHead)}</td>
+          <td style="padding: 4px; border: 1px solid #cbd5e1; font-size: 8.5px; word-break: break-word; color: #64748b;">
+            <div style="line-height: 1.25;">${r.particulars}</div>
+            ${(params.reportType === 'CASHBOOK' || params.reportType === 'HEAD') && formatCashBookBillInfo(r.billNo, r.billDate) ? `<div style="font-family: monospace; font-size: 7.5px; color: #64748b; font-weight: normal; line-height: 1.2; margin-top: 2px;">${formatCashBookBillInfo(r.billNo, r.billDate)}</div>` : ''}
+          </td>
+          <td style="text-align: center; padding: 4px; border: 1px solid #cbd5e1; font-family: monospace; font-size: 8.5px; color: #64748b;">—</td>
+          <td style="padding: 4px; border: 1px solid #cbd5e1;"></td>
+          <td style="padding: 4px; border: 1px solid #cbd5e1;"></td>
+          <td style="padding: 4px; border: 1px solid #cbd5e1;"></td>
+        </tr>
+      `;
+        continue;
+      }
       const recText = r.receipts > 0 ? formatCurrency2Decimals(r.receipts) : '—';
       const payText = r.payments > 0 ? formatCurrency2Decimals(r.payments) : '—';
       const balText = formatCurrency2Decimals(r.balance);
@@ -1930,11 +2170,11 @@ export function generateOfficialStatementPrintHtml(params: {
           <div class="meta-side-box">
             <div>Generated: <strong>${params.generatedTimestamp}</strong></div>
             <div>Period: <strong>${params.periodLabel}</strong></div>
-            <div>Total Transactions: <strong>${params.totalTransactionsCount}</strong></div>
+            <div>${(() => { const m = params.groups.reduce((n, g) => n + g.rows.filter((r) => r.isCancelled).length, 0); return m ? `Total: <strong>${params.totalTransactionsCount} transactions + ${m} cancelled (not paid)</strong>` : `Total Transactions: <strong>${params.totalTransactionsCount}</strong>`; })()}</div>
           </div>
         </div>
 
-        <div style="font-size:7.5px;color:#475569;margin:2px 0 5px">${reportFaceLine({period:params.periodLabel,filters:params.accountOrHeadInfo,rows:params.totalTransactionsCount,basis:params.subtitle,source:sourceLabel.replace(/^Source: /,'')})}</div>
+        <div style="font-size:7.5px;color:#475569;margin:2px 0 5px">${reportFaceLine({period:params.periodLabel,filters:params.accountOrHeadInfo,rows:params.totalTransactionsCount + params.groups.reduce((n, g) => n + g.rows.filter((r) => r.isCancelled).length, 0),basis:params.subtitle,source:sourceLabel.replace(/^Source: /,'')})}</div>
         <!-- 4 Metric KPI Cards -->
         <div class="kpi-cards-grid">
           ${kpiCardsHtml}

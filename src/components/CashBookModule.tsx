@@ -26,8 +26,11 @@ import {
   compareChequeWiseThenDate,
   compareCashBookItems,
   NAVTTC_OPENING_GRANT_BALANCE,
+  insertCancelledCashBookRows,
+  cashBookCountLabel,
 } from '../lib/reportingEngine';
 import { getOpeningBalance } from '../lib/balanceEngine';
+import { isCancelledVoucher } from '../lib/voucherStatus';
 import { formatPKR, format12HourDate, formatPakistaniDate, downloadCSVContent } from '../lib/formatters';
 import { exportDigitalCashBookExcel } from '../lib/excelExportEngine';
 import {
@@ -410,11 +413,17 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
     const fromTs = periodDateRange.fromDate ? parseDateToTimestamp(periodDateRange.fromDate) : null;
     const toTs = periodDateRange.toDate ? parseDateToTimestamp(periodDateRange.toDate) : null;
 
+    // Cancelled display rows are stripped before period/sort/balance
+    // work (NAVTTC cheque-then-date would sink a blank-cheque row below
+    // every valid cheque) and re-inserted anchored afterwards. The
+    // head test above puts a cancelled NS voucher in ALL plus exactly
+    // one of REGULAR/NAVTTC; unknown head = Regular, as for active rows.
+    const cancelledSubRows = subRowsAllTime.filter((r) => r.isCancelled);
     let preRec = 0;
     let prePay = 0;
     const inPeriodRows: typeof allNsRows = [];
 
-    for (const r of subRowsAllTime) {
+    for (const r of subRowsAllTime.filter((r) => !r.isCancelled)) {
       const dTs = parseDateToTimestamp(r.date);
       if (fromTs !== null && dTs < fromTs) {
         preRec += r.receipts || 0;
@@ -438,7 +447,7 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
     let totRec = 0;
     let totPay = 0;
 
-    const finalRows = inPeriodRows.map((r) => {
+    const financialRows = inPeriodRows.map((r) => {
       const rec = r.receipts || 0;
       const pay = r.payments || 0;
       totRec += rec;
@@ -449,6 +458,13 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
         balance: runningBal,
       };
     });
+    const inPeriodCancelled = cancelledSubRows.filter((r) => {
+      const dTs = parseDateToTimestamp(r.date);
+      return !(fromTs !== null && dTs < fromTs) && (toTs === null || dTs <= toTs);
+    });
+    const finalRows = inPeriodCancelled.length
+      ? insertCancelledCashBookRows(financialRows, inPeriodCancelled)
+      : financialRows;
 
     return {
       openingBalance: effectiveOpening,
@@ -489,7 +505,7 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
           '01': 'January', '02': 'February', '03': 'March', '04': 'April',
           '05': 'May', '06': 'June', '07': 'July', '08': 'August',
           '09': 'September', '10': 'October', '11': 'November', '12': 'December',
-          jan: 'July', feb: 'February', mar: 'March', apr: 'April',
+          jan: 'January', // was 'July': every January row showed/filtered as July (display-only fix, 2026-12-16) feb: 'February', mar: 'March', apr: 'April',
           may: 'May', jun: 'June', jul: 'July', aug: 'August',
           sep: 'September', oct: 'October', nov: 'November', dec: 'December'
         };
@@ -509,10 +525,14 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
         paidToBy: r.paidToBy || '',
         accountHead: r.accountHead || '',
         chequeNo: r.chequeNo || '',
-        receipts: r.receipts || 0,
-        payments: r.payments || 0,
-        runningBalance: r.balance || 0,
-        entryType: r.entryType === 'RECEIPT' ? 'RECEIPT' : 'PAYMENT',
+        // Cancelled: money stays null, never 0 — renderers/exports
+        // must show truly blank cells, not a zero transaction.
+        receipts: r.isCancelled ? null : r.receipts || 0,
+        payments: r.isCancelled ? null : r.payments || 0,
+        runningBalance: r.isCancelled ? null : r.balance || 0,
+        entryType: r.isCancelled ? 'CANCELLED' : r.entryType === 'RECEIPT' ? 'RECEIPT' : 'PAYMENT',
+        isCancelled: Boolean(r.isCancelled),
+        voucherSrNo: r.voucherSrNo,
       };
     });
 
@@ -605,6 +625,11 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
 
     if (anyHeaderFilterActive) {
       list = list.filter((entry) => {
+        // A cancelled row has no ledger amount, balance or cheque to
+        // test: any cheque text or amount/balance range (min OR
+        // max-only) excludes it, never as a spurious 0. Descriptive
+        // filters and Payments Only still find it below.
+        if (entry.isCancelled && (fltCheque || fltRecMin !== '' || fltRecMax !== '' || fltPayMin !== '' || fltPayMax !== '' || fltBalMin !== '' || fltBalMax !== '')) return false;
         if (fltMonths !== null && !fltMonths.has(entry.month)) return false;
         if (fltHeadsKeys !== null && !fltHeadsKeys.has((entry.accountHead || '').trim().toLowerCase())) return false;
         if (fltPayeesKeys !== null && !fltPayeesKeys.has((entry.paidToBy || '').trim().toLowerCase())) return false;
@@ -628,7 +653,7 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
           if (fltTo && ts > parseDateToTimestamp(fltTo) + 86399999) return false;
         }
         if (fltType === 'RECEIPT' && entry.entryType !== 'RECEIPT') return false;
-        if (fltType === 'PAYMENT' && entry.entryType !== 'PAYMENT') return false;
+        if (fltType === 'PAYMENT' && entry.entryType !== 'PAYMENT' && !entry.isCancelled) return false; // cancelled payment voucher: Payments Only finds it, Receipts Only above excludes it
         return true;
       });
     }
@@ -717,6 +742,7 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
 
   const handleOpenPAF = (voucherSerial: string) => {
     const v = voucherMap.get(voucherSerial);
+    if (v && isCancelledVoucher(v)) { alert(`${v.voucherNo} is CANCELLED — Not Paid. No official PAF can be printed for it.`); return; }
     if (v) {
       setSelectedVoucherForPAF(v);
     }
@@ -769,7 +795,7 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
       'Running Balance',
     ];
     const csvCell = (value: string | number | null | undefined) =>
-      typeof value === 'number' ? value : `"${String(value ?? '').replace(/"/g, '""')}"`;
+      value === '' || value === null || value === undefined ? '' : typeof value === 'number' ? value : `"${String(value).replace(/"/g, '""')}"`;
 
     const rows = filteredEntries.map((e) => [
       e.srNo,
@@ -780,10 +806,10 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
       cashBookExportParticulars(e),
       e.paidToBy,
       e.accountHead,
-      e.chequeNo,
-      e.receipts,
-      e.payments,
-      e.runningBalance,
+      e.isCancelled ? '' : e.chequeNo,
+      e.isCancelled ? '' : e.receipts,
+      e.isCancelled ? '' : e.payments,
+      e.isCancelled ? '' : e.runningBalance,
     ]);
 
     const csvContent = [
@@ -843,6 +869,7 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
           receipts: e.receipts,
           payments: e.payments,
           balance: e.runningBalance,
+          isCancelled: e.isCancelled,
         })),
         filteredWarning: cashBookFilteredWarning || undefined,
         sortLabel: isNavttcActive
@@ -868,11 +895,11 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
     }
 
     const rowsHtml = filteredEntries.map((e) => {
-      const isTax =
+      const isTax = !e.isCancelled && (
         e.particulars.toLowerCase().includes('tax') ||
         e.paidToBy.toLowerCase().includes('tax') ||
         e.particulars.toLowerCase().includes('wht') ||
-        e.particulars.toLowerCase().includes('pra');
+        e.particulars.toLowerCase().includes('pra'));
 
       const linkedVoucher = (e.voucherSerial && voucherMap.get(e.voucherSerial)) || (e.vNo && voucherMap.get(e.vNo));
       const bNo = e.billNo || (linkedVoucher ? linkedVoucher.billNo : undefined);
@@ -880,7 +907,7 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
       const billInfo = formatCashBookBillInfo(bNo, bDate);
 
       return `
-      <tr>
+      <tr${e.isCancelled ? ' style="background-color: #f8fafc; color: #64748b; font-style: italic;"' : ''}>
         <td style="text-align:center; padding: 4px 6px; border: 1px solid #cbd5e1; font-weight: bold;">${e.srNo}</td>
         <td style="padding: 4px 6px; border: 1px solid #cbd5e1; white-space: nowrap;">${e.date}</td>
         <td style="padding: 4px 6px; border: 1px solid #cbd5e1;">${e.month}</td>
@@ -892,9 +919,9 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
         <td style="padding: 4px 6px; border: 1px solid #cbd5e1; font-weight: 600;">${e.paidToBy}</td>
         <td style="padding: 4px 6px; border: 1px solid #cbd5e1; font-family: monospace; font-size: 10px;">${e.accountHead}</td>
         <td style="padding: 4px 6px; border: 1px solid #cbd5e1; font-family: monospace; text-align: center;">${e.chequeNo || '-'}</td>
-        <td style="text-align:right; padding: 4px 6px; border: 1px solid #cbd5e1; font-weight: 600; color: #047857;">${e.receipts > 0 ? Number(e.receipts).toLocaleString('en-US', { minimumFractionDigits: 2 }) : '-'}</td>
-        <td style="text-align:right; padding: 4px 6px; border: 1px solid #cbd5e1; font-weight: 600; color: #be123c;">${e.payments > 0 ? Number(e.payments).toLocaleString('en-US', { minimumFractionDigits: 2 }) : '-'}</td>
-        <td style="text-align:right; padding: 4px 6px; border: 1px solid #cbd5e1; font-weight: bold; font-family: monospace;">${Number(e.runningBalance).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
+        <td style="text-align:right; padding: 4px 6px; border: 1px solid #cbd5e1; font-weight: 600; color: #047857;">${e.isCancelled ? '' : e.receipts > 0 ? Number(e.receipts).toLocaleString('en-US', { minimumFractionDigits: 2 }) : '-'}</td>
+        <td style="text-align:right; padding: 4px 6px; border: 1px solid #cbd5e1; font-weight: 600; color: #be123c;">${e.isCancelled ? '' : e.payments > 0 ? Number(e.payments).toLocaleString('en-US', { minimumFractionDigits: 2 }) : '-'}</td>
+        <td style="text-align:right; padding: 4px 6px; border: 1px solid #cbd5e1; font-weight: bold; font-family: monospace;">${e.isCancelled ? '' : Number(e.runningBalance).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
       </tr>
     `;
     }).join('');
@@ -942,7 +969,7 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
             <div><span>Account: </span>${activeFolioMeta.shortName} (${activeFolioMeta.code})</div>
             ${isNavttcActive ? `<div><span>Sort: </span>${navttcSortOrder === 'CHEQUE_THEN_DATE' ? 'Cheque-wise → Date-wise' : 'Date-wise → Cheque-wise'}</div>` : ''}
             <div><span>Period Filter: </span>${periodDateRange.label}</div>
-            <div><span>Total Records: </span>${filteredEntries.length}</div>
+            <div><span>Total Records: </span>${filteredEntries.some((x) => x.isCancelled) ? cashBookCountLabel(filteredEntries) : filteredEntries.length}</div>
             <div><span>Printed Date: </span>${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</div>
           </div>
 
@@ -1030,6 +1057,9 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
 
   return (
     <div className="space-y-6">
+      {(statementData.warnings || []).map((w) => (
+        <div key={w} role="alert" className="border-2 border-amber-600 bg-amber-50 text-amber-950 rounded-xl p-3 text-xs font-black">⚠ {w}</div>
+      ))}
       
       {/* ------------------------------------------------------------- */}
       {/* 1. MULTI-ACCOUNT TAB SELECTOR                                  */}
@@ -1472,7 +1502,11 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
           <EntryTypeControl value={fltType} onChange={setFltType} darkMode={darkMode} />
 
           <div className="text-xs font-mono text-slate-400 font-bold hidden lg:block">
-            {anyHeaderFilterActive || searchTerm
+            {mappedEntries.some((x) => x.isCancelled)
+              ? anyHeaderFilterActive || searchTerm
+                ? `Showing ${cashBookCountLabel(filteredEntries)} of ${cashBookCountLabel(mappedEntries)}`
+                : cashBookCountLabel(filteredEntries)
+              : anyHeaderFilterActive || searchTerm
               ? `Showing ${filteredEntries.length} of ${mappedEntries.length} Records`
               : `${filteredEntries.length} Records`}
           </div>
@@ -1941,13 +1975,13 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
               ) : (
                 filteredEntries.map((entry, idx) => {
                   const isEven = idx % 2 === 0;
-                  const isTaxEntry = entry.paidToBy.toLowerCase().includes('tax');
+                  const isTaxEntry = !entry.isCancelled && entry.paidToBy.toLowerCase().includes('tax');
 
                   return (
                     <tr
                       key={entry.id}
-                      className={`transition-colors ${
-                        isEven
+                      className={`transition-colors ${entry.isCancelled ? `italic [&_td]:text-slate-500 [&_span]:text-slate-500 ${darkMode ? '[&_td]:text-slate-400 [&_span]:text-slate-400 bg-slate-900/60' : 'bg-slate-100/80'}` : ''} ${
+                        entry.isCancelled ? '' : isEven
                           ? darkMode
                             ? 'bg-[#0a2b21] hover:bg-blue-500/10'
                             : 'bg-white hover:bg-blue-50/70'
@@ -2063,21 +2097,21 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
                       <td className={`py-3 px-3 text-right font-mono font-bold border-r ${
                         darkMode ? 'text-emerald-400 border-slate-700/50' : 'text-emerald-700 font-black border-slate-200'
                       }`}>
-                        {entry.receipts > 0 ? formatPKR(entry.receipts, false) : '—'}
+                        {entry.isCancelled ? '' : entry.receipts > 0 ? formatPKR(entry.receipts, false) : '—'}
                       </td>
 
                       {/* Payments */}
                       <td className={`py-3 px-3 text-right font-mono font-bold border-r ${
                         darkMode ? 'text-rose-400 border-slate-700/50' : 'text-rose-700 font-black border-slate-200'
                       }`}>
-                        {entry.payments > 0 ? formatPKR(entry.payments, false) : '—'}
+                        {entry.isCancelled ? '' : entry.payments > 0 ? formatPKR(entry.payments, false) : '—'}
                       </td>
 
                       {/* Running Balance */}
                       <td className={`py-3 px-3 text-right font-mono font-black border-r ${
                         darkMode ? 'text-amber-300 border-slate-700/50' : 'text-amber-900 font-black border-slate-200'
                       }`}>
-                        {formatPKR(entry.runningBalance, false)}
+                        {entry.isCancelled ? '' : formatPKR(entry.runningBalance, false)}
                       </td>
 
                       {/* PAF Action Button / Receipt Deletion */}
@@ -2100,7 +2134,7 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
                             entry.accountHead?.toUpperCase().includes('A03101') ||
                             entry.particulars?.toLowerCase().includes('bank charge')
                           );
-                          const canShowPAF = entry.voucherSerial && !isEntryReceipt && !isEntryBankCharge;
+                          const canShowPAF = entry.voucherSerial && !entry.isCancelled && !isEntryReceipt && !isEntryBankCharge;
 
                           if (canShowPAF) {
                             return (

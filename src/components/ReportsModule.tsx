@@ -1443,10 +1443,11 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           `"${r.paidToBy}"`,
           `"${r.accountHead}"`,
           `"${particularsWithBill.replace(/"/g, '""')}"`,
-          `"${r.chequeNo}"`,
-          r.receipts.toFixed(2),
-          r.payments.toFixed(2),
-          r.balance.toFixed(2),
+          // Cancelled display row: cheque and money truly empty, never 0.00
+          r.isCancelled ? '' : `"${r.chequeNo}"`,
+          r.isCancelled ? '' : r.receipts.toFixed(2),
+          r.isCancelled ? '' : r.payments.toFixed(2),
+          r.isCancelled ? '' : r.balance.toFixed(2),
         ]);
       }
       if (data.isConsolidated) {
@@ -1516,7 +1517,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
         totalPayments: data.totalPayments,
         closingBalance: data.closingBalance,
         filtered: filtered
-          ? { criteriaText: filtered.criteriaText, visibleCount: filtered.visibleCount, totalCount: filtered.totalCount }
+          ? { criteriaText: filtered.criteriaText, visibleCount: filtered.visibleCount, totalCount: filtered.totalCount, visibleLabel: filtered.visibleLabel, totalLabel: filtered.totalLabel }
           : undefined,
         groups: data.groups.map((g) => ({
           accountKey: g.accountKey,
@@ -1540,6 +1541,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
               receipts: r.receipts,
               payments: r.payments,
               balance: r.balance,
+              isCancelled: r.isCancelled,
               billNo: r.billNo,
               billDate: r.billDate,
             };
