@@ -28,6 +28,7 @@ import { clearDataRefreshing, getDataHealth, hasCache, markDataRefreshing, overa
 import { stashCoreSnapshot, stashHeadsSnapshot } from './privateShadow';
 import { adaptHeadOpeningsRows, invalidatePrivateMemo, newPrivateCycleId, peekPrivateMemo, readPrivateSource, SOURCE_ROUTE, type PrivateReadOptions } from './privateTransport';
 import { getSessionPin } from './appsScriptApi';
+import { activeVouchers as nonCancelledVouchers, isCancelledVoucher } from './voucherStatus';
 
 const GOOGLE_SHEET_CSV_URL =
   'https://docs.google.com/spreadsheets/d/1wU3zS6BSrCJuFqio8Az7sKkCcwuTOSeJ8GRW7FhCRls/export?format=csv&gid=240736415';
@@ -413,7 +414,7 @@ const EXACT_AAA_BANKS = new Set(['AA', 'AAA', 'PAYMENT OF AAA FOR 2026-2027']);
 const EXACT_NS_BANKS = new Set(['NS', 'NON SALARY', 'NON-SALARY', 'PAYMENT OF NON SALARY EXPENDITURES FOR 2026-2027']);
 type SeparationVoucher = {
   bankAccount?: string; accountHead?: string; billAmountGross?: number;
-  timestamp?: string; chequeDate?: string; billDate?: string;
+  timestamp?: string; chequeDate?: string; billDate?: string; entryStatus?: string;
 };
 // Exact code token only: the code itself or code + "-...", Placement always
 // excluded (PLACEMENT- prefix, a complete "-P" token; initial-style codes
@@ -430,17 +431,26 @@ function exactSeparationCode(head: string | undefined, codes: string[]): string 
  *  never trusted for a Non-Salary head that has AAA vouchers. */
 export function nsAaaVoucherSeparation(vouchers: SeparationVoucher[], codes: string[]): {
   aaaGross: Record<string, number>; aaaCounts: Record<string, number>; nsActivity: Record<string, string>;
+  cancelledAaaCounts: Record<string, number>;
 } {
   const unique = [...new Set(codes)];
-  const cents: Record<string, number> = {}, aaaCounts: Record<string, number> = {};
+  const cents: Record<string, number> = {}, aaaCounts: Record<string, number> = {}, cancelledAaaCounts: Record<string, number> = {};
   const nsActivity: Record<string, string> = {}, activityMs: Record<string, number> = {};
-  for (const c of unique) { cents[c] = 0; aaaCounts[c] = 0; }
+  for (const c of unique) { cents[c] = 0; aaaCounts[c] = 0; cancelledAaaCounts[c] = 0; }
   for (const v of vouchers) {
     const bank = (v.bankAccount || '').trim().toUpperCase().replace(/\s+/g, ' ');
     const isAaa = EXACT_AAA_BANKS.has(bank);
     if (!isAaa && !EXACT_NS_BANKS.has(bank)) continue;
     const code = exactSeparationCode(v.accountHead, unique);
     if (!code) continue;
+    // CANCELLED spends nothing: never in the AAA gross/count subtracted
+    // from the combined sheet, never NS activity. The cancelled AAA
+    // count is kept only so a combined sheet timestamp that may be the
+    // cancelled voucher is not trusted as NS activity. (If the sheet
+    // formula itself still sums the retained row, NS would rise by
+    // exactly that gross — the formula gate before the first
+    // cancellation exists for this; no compensating subtraction here.)
+    if (isCancelledVoucher(v)) { if (isAaa) cancelledAaaCounts[code]++; continue; }
     if (isAaa) {
       aaaCounts[code]++;
       if (Number.isFinite(v.billAmountGross)) cents[code] += Math.round((v.billAmountGross || 0) * 100);
@@ -454,7 +464,7 @@ export function nsAaaVoucherSeparation(vouchers: SeparationVoucher[], codes: str
       }
     }
   }
-  return { aaaGross: Object.fromEntries(Object.entries(cents).map(([k, v]) => [k, v / 100])), aaaCounts, nsActivity };
+  return { aaaGross: Object.fromEntries(Object.entries(cents).map(([k, v]) => [k, v / 100])), aaaCounts, nsActivity, cancelledAaaCounts };
 }
 export function aaaUtilityVoucherTotals(vouchers: SeparationVoucher[]): Record<string, number> {
   return nsAaaVoucherSeparation(vouchers, [...NS_AAA_UTILITY_CODES]).aaaGross;
@@ -516,11 +526,13 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[], prefetc
     // Non-Salary head keeps its last-good values under the loud Data
     // Health warning (without vouchers no head can be proven AAA-free).
     let separation: ReturnType<typeof nsAaaVoucherSeparation> | null = null;
+    let liveVouchers: MasterVoucher[] | null = null; // proven-live feed only, same list as the separation
     let utilityProblem = '';
     const mismatchCodes: string[] = [];
     try {
       const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY_LIVE_VOUCHERS) || 'null');
       if (getDataHealth().find((x) => x.id === 'vouchers')?.state === 'live' && Array.isArray(parsed)) {
+        liveVouchers = parsed;
         separation = nsAaaVoucherSeparation(parsed, accounts.filter((a) => a.category === 'Non Salary').map((a) => a.code));
       } else utilityProblem = 'NS heads kept at last good data — vouchers not live';
     } catch { utilityProblem = 'NS heads kept at last good data — vouchers unreadable'; }
@@ -575,6 +587,7 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[], prefetc
       const newReceipts = acc.category === 'Non Salary' ? 0 : rawReceipts;
       let newPayments = cleanNum(c[6]?.v);
       const aaaPresent = acc.category === 'Non Salary' && !!separation && (separation.aaaCounts[code] || 0) > 0;
+      const cancelledAaaPresent = acc.category === 'Non Salary' && !!separation && (separation.cancelledAaaCounts[code] || 0) > 0;
       if (acc.category === 'Non Salary') {
         // Sheet column G combines NS + AAA for every Non-Salary head.
         // Display correction only: `rows` stays the raw sheet inputs, so
@@ -598,7 +611,9 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[], prefetc
       // AAA vouchers it may be an AAA payment, so NS activity comes from
       // the latest exact NS voucher, or the last-good activity is kept
       // when there is none. No AAA voucher = the sheet timestamp is NS.
-      const rawActivity = aaaPresent ? (separation!.nsActivity[code] || '') : sheetActivity;
+      // A cancelled AAA voucher makes the combined timestamp just as
+      // untrustworthy as an active one: it may be the unpaid voucher.
+      const rawActivity = (aaaPresent || cancelledAaaPresent) ? (separation!.nsActivity[code] || '') : sheetActivity;
       const targetHeadCodeForActivity = acc.code;
 
       if (rawActivity && rawActivity !== '-') {
@@ -640,6 +655,9 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[], prefetc
       } else if (rawActivity && rawActivity !== '-') {
         acc.lastActivity = rawActivity;
       }
+      // No active NS activity to derive and a cancelled AAA voucher on
+      // the head: clear, never keep the cancelled voucher's cached date.
+      if (cancelledAaaPresent && !rawActivity) acc.lastActivity = '';
 
       // Unchanged AAA routing for the two utility heads: their combined
       // sheet timestamp still reaches the AAA twin (the AAA overwrite
@@ -655,17 +673,21 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[], prefetc
     try {
       const aaaRows = getAaaHeadBudgetRows();
       let currentVouchers: MasterVoucher[] = INITIAL_MASTER_VOUCHERS;
-      try {
+      if (liveVouchers) currentVouchers = liveVouchers;
+      else try {
         const liveV = localStorage.getItem(STORAGE_KEY_LIVE_VOUCHERS);
         if (liveV) {
           const parsed = JSON.parse(liveV);
           if (Array.isArray(parsed) && parsed.length > 0) currentVouchers = parsed;
         }
       } catch {}
+      const cancelledAaaHeads = currentVouchers
+        .filter((v) => isAaaBankAccount(v.bankAccount) && isCancelledVoucher(v))
+        .map((v) => (v.accountHead || '').replace(/-NS$|-AAA$/i, '').trim().toUpperCase());
 
       // Calculate head-wise expenditures from active AAA vouchers
       const aaaVoucherExpenses: Record<string, { total: number; latestDate: string }> = {};
-      currentVouchers
+      nonCancelledVouchers(currentVouchers)
         .filter((v) => isAaaBankAccount(v.bankAccount))
         .forEach((v) => {
           const norm = (v.accountHead || '').replace(/-NS$|-AAA$/i, '').trim().toUpperCase();
@@ -697,6 +719,7 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[], prefetc
           )?.[1];
           if (expenseInfo) {
             acc.payments = expenseInfo.total;
+            if (!expenseInfo.latestDate && cancelledAaaHeads.some((k) => k.startsWith(baseNorm) || k === normHead)) acc.lastActivity = '';
             if (expenseInfo.latestDate) {
               const dt = new Date(expenseInfo.latestDate).getTime();
               if (!isNaN(dt)) {
@@ -705,6 +728,12 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[], prefetc
                 acc.lastActivity = expenseInfo.latestDate;
               }
             }
+          } else if (liveVouchers) {
+            // Proven-live feed and no active AAA voucher on this head:
+            // payments are 0, never the old (possibly cancelled) figure
+            // left standing. Seed/cache failure never zeroes anything.
+            acc.payments = 0;
+            if (cancelledAaaHeads.some((k) => k.startsWith(baseNorm) || k === normHead)) acc.lastActivity = '';
           }
 
           acc.balance = acc.opening + acc.reappr + acc.receipts - acc.payments;
@@ -1855,7 +1884,9 @@ export async function fetchLiveCashBookFromGoogleSheet(privateOptions: PrivateRe
       return 'July';
     };
 
-    for (const v of activeVouchers) {
+    // CANCELLED rows stay in the voucher cache/count above, but spend
+    // nothing: no NET/IT/PRA leg is synthesised for them.
+    for (const v of nonCancelledVouchers(activeVouchers)) {
       const bankKey = BANK_NAME_TO_KEY[v.bankAccount];
       if (!bankKey || !newStates[bankKey]) continue;
 

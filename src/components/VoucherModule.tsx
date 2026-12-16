@@ -26,10 +26,14 @@ import {
   Trash2,
   Landmark,
   AlertTriangle,
+  Ban,
 } from 'lucide-react';
 import { AccountHeadDisplay } from './AccountHeadTag';
 import { PaymentEvidenceButton } from './PaymentEvidenceButton';
 import { usePaymentEvidenceIndex, getVoucherEvidenceState } from '../lib/paymentEvidence';
+import { activeVouchers, isCancelledVoucher } from '../lib/voucherStatus';
+import { isGuestSession } from '../lib/appsScriptApi';
+import { CancelVoucherModal } from './CancelVoucherModal';
 
 interface VoucherModuleProps {
   darkMode: boolean;
@@ -97,6 +101,7 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
   const [voucherToDelete, setVoucherToDelete] = useState<MasterVoucher | null>(null);
   const [isDeletingVoucher, setIsDeletingVoucher] = useState(false);
   const [deleteErrorMsg, setDeleteErrorMsg] = useState<string | null>(null);
+  const [voucherToCancel, setVoucherToCancel] = useState<MasterVoucher | null>(null);
 
   const handleOpenNewEntry = () => {
     setVoucherToAmend(null);
@@ -109,6 +114,7 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
   };
 
   const handleInitiateAmend = (v: MasterVoucher) => {
+    if (isCancelledVoucher(v)) { alert(`${v.voucherNo} is CANCELLED — Not Paid and cannot be amended.`); return; }
     if (isBankChargeVoucher(v)) {
       setBcVoucherToAmend(v);
       setVoucherToAmend(null);
@@ -141,6 +147,10 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
 
     const targetVoucher = vouchers.find((v) => v.srNo === srNo);
     if (!targetVoucher) return;
+    if (isCancelledVoucher(targetVoucher)) {
+      alert(`${targetVoucher.voucherNo} is CANCELLED — Not Paid: a permanent audit record. It cannot be deleted, and a cancelled latest voucher locks LIFO deletion beneath it.`);
+      return;
+    }
 
     setDeleteErrorMsg(null);
     setVoucherToDelete(targetVoucher);
@@ -536,6 +546,7 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
           const matchesNtn = v.ntnCnic.toLowerCase().includes(t);
           const matchesBill = (v.billNo || '').toLowerCase().includes(t);
           const matchesBillDate = (v.billDate || '').toLowerCase().includes(t);
+        const matchesStatus = (isCancelledVoucher(v) ? 'cancelled — not paid' : (v.entryStatus || '').toLowerCase()).includes(t);
           // Amount search: the query's digits (commas/spaces ignored) must equal an
           // amount on the voucher — gross, net paid, PRA, income tax (WHT) or GST.
           const queryDigits = searchTerm.replace(/[\s,]/g, '');
@@ -544,7 +555,7 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
             [v.billAmountGross, v.chequeAmountNet, v.praAmount, v.incomeTaxAmount, v.gstAmount].some(
               (amt) => Number(amt) > 0 && String(Math.round(Number(amt))) === queryDigits
             );
-          if (!matchesNo && !matchesPayee && !matchesHead && !matchesDesc && !matchesCheque && !matchesChequePra && !matchesChequeWht && !matchesNtn && !matchesBill && !matchesBillDate && !matchesAmount) {
+          if (!matchesNo && !matchesPayee && !matchesHead && !matchesDesc && !matchesCheque && !matchesChequePra && !matchesChequeWht && !matchesNtn && !matchesBill && !matchesBillDate && !matchesStatus && !matchesAmount) {
             return false;
           }
         }
@@ -569,11 +580,12 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
     }).length;
   }, [vouchers, evidenceIndex.records]);
 
-  // Aggregate Metrics
-  const totalGrossClaimed = useMemo(() => vouchers.reduce((sum, v) => sum + v.billAmountGross, 0), [vouchers]);
-  const totalNetDisbursed = useMemo(() => vouchers.reduce((sum, v) => sum + v.chequeAmountNet, 0), [vouchers]);
-  const totalPraTax = useMemo(() => vouchers.reduce((sum, v) => sum + v.praAmount, 0), [vouchers]);
-  const totalIncomeTax = useMemo(() => vouchers.reduce((sum, v) => sum + v.incomeTaxAmount, 0), [vouchers]);
+  // Aggregate Metrics — active only; the retained CANCELLED row spends nothing.
+  const cancelledCount = vouchers.filter(isCancelledVoucher).length;
+  const totalGrossClaimed = useMemo(() => activeVouchers(vouchers).reduce((sum, v) => sum + v.billAmountGross, 0), [vouchers]);
+  const totalNetDisbursed = useMemo(() => activeVouchers(vouchers).reduce((sum, v) => sum + v.chequeAmountNet, 0), [vouchers]);
+  const totalPraTax = useMemo(() => activeVouchers(vouchers).reduce((sum, v) => sum + v.praAmount, 0), [vouchers]);
+  const totalIncomeTax = useMemo(() => activeVouchers(vouchers).reduce((sum, v) => sum + v.incomeTaxAmount, 0), [vouchers]);
 
   // Export CSV
   const handleExportCSV = () => {
@@ -594,6 +606,7 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
       'Income Tax Cheque No',
       'Narration',
       'Bank Account',
+      'Status',
     ];
 
     const rows = filteredVouchers.map((v) => [
@@ -613,6 +626,8 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
       `"${v.chequeNoIncomeTax}"`,
       `"${v.description.replace(/"/g, '""')}"`,
       `"${v.bankAccount}"`,
+      // Audit registry export: the retained row stays, never unlabelled as if paid.
+      isCancelledVoucher(v) ? '"CANCELLED — Not Paid"' : `"${v.entryStatus || ''}"`,
     ]);
 
     const csvContent =
@@ -644,7 +659,7 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
           <p className="text-xl sm:text-2xl font-black font-mono text-blue-400">
             {vouchers.length} <span className="text-xs font-normal text-slate-400">Entries</span>
           </p>
-          <p className="text-[11px] text-slate-400 mt-1">Master Registry FY 2026-27</p>
+          <p className="text-[11px] text-slate-400 mt-1">Master Registry FY 2026-27{cancelledCount ? ` · ${cancelledCount} cancelled` : ''}</p>
         </div>
 
         {/* Net Cheques Disbursed */}
@@ -788,11 +803,12 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
                   const isEven = idx % 2 === 0;
                   const hasPra = v.praAmount > 0;
                   const hasWht = v.incomeTaxAmount > 0;
+                  const cancelled = isCancelledVoucher(v);
 
                   return (
                     <tr
                       key={v.voucherNo}
-                      className={`transition-colors hover:bg-blue-500/10 ${
+                      className={`transition-colors hover:bg-blue-500/10 ${cancelled ? 'opacity-75 ' : ''}${
                         isEven
                           ? darkMode
                             ? 'bg-[#0a2b21]'
@@ -815,6 +831,7 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
                         <span className="text-[10px] text-slate-400 block font-mono">
                           {v.chequeDate || v.billDate}
                         </span>
+                        {cancelled && <span className="mt-1 inline-block rounded-full border border-rose-500 bg-rose-100 px-2 py-0.5 text-[9px] font-black tracking-wide text-rose-800">CANCELLED — Not Paid</span>}
                       </td>
 
                       {/* Payee Particulars */}
@@ -876,7 +893,10 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
 
                       {/* Action Buttons: View PAF, Amend, & LIFO Delete */}
                       <td className="py-3 px-3 text-center">
-                        <div className="flex items-center justify-center gap-1.5">
+                        <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                          {cancelled ? (
+                            <span className="text-[10px] font-black text-rose-600" title="Retained for audit only — no PAF, evidence, amend, delete or re-cancel">Audit record only</span>
+                          ) : (<>
                           <button
                             onClick={() => setSelectedVoucherForPAF(v)}
                             className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-bold text-[10px] rounded-lg shadow-xs flex items-center gap-1 transition-all cursor-pointer"
@@ -912,6 +932,17 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
                               <span>Delete</span>
                             </button>
                           )}
+                          {!isGuestSession() && (
+                            <button
+                              onClick={() => setVoucherToCancel(v)}
+                              className="px-2.5 py-1.5 border border-rose-400 text-rose-700 dark:text-rose-300 font-bold text-[10px] rounded-lg shadow-xs flex items-center gap-1 transition-all cursor-pointer"
+                              title="Cancel this voucher unpaid (permanent, reason in Audit Log)"
+                            >
+                              <Ban className="w-3 h-3" />
+                              <span>Cancel unpaid</span>
+                            </button>
+                          )}
+                          </>)}
                         </div>
                       </td>
                     </tr>
@@ -991,6 +1022,14 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
         customGvtiwLogo={customGvtiwLogo || undefined}
         darkMode={darkMode}
       />
+
+      {voucherToCancel && (
+        <CancelVoucherModal
+          voucher={voucherToCancel}
+          onClose={() => setVoucherToCancel(null)}
+          onCancelled={(c) => setVouchers((prev) => prev.map((x) => x.srNo === c.srNo ? c : x))}
+        />
+      )}
 
     </div>
   );

@@ -24,6 +24,7 @@ import { INITIAL_ACCOUNTS } from '../data/initialData';
 import { hasCache, recordDataProblem, recordDataSuccess } from './dataHealth';
 import { stashHeadsSnapshot } from './privateShadow';
 import { adaptHeadBudgetGrid, invalidatePrivateMemo, readPrivateSource, SOURCE_ROUTE, type PrivateReadOptions } from './privateTransport';
+import { activeVouchers } from './voucherStatus';
 
 export interface HeadBudgetRow {
   sheetRow: number;
@@ -550,6 +551,8 @@ export function computeHeadAvailableBalance(params: {
     excludeVoucherSrNo,
     defaultCeilings = HEAD_ALLOCATIONS,
   } = params;
+  // CANCELLED vouchers consume no head budget, in any of the four sums.
+  const liveVouchers = activeVouchers(allVouchers);
 
   const isNs = isNsBankAccount(bankAccount);
   const isAaa = isAaaBankAccount(bankAccount);
@@ -563,7 +566,7 @@ export function computeHeadAvailableBalance(params: {
 
     // Filter expenses to NS bank account ONLY
     const targetNorm = (accountHead || '').replace(/-NS$|-AAA$/i, '').trim().toUpperCase();
-    const headExpenditure = allVouchers
+    const headExpenditure = liveVouchers
       .filter((v) => {
         const vNorm = (v.accountHead || '').replace(/-NS$|-AAA$/i, '').trim().toUpperCase();
         if (vNorm !== targetNorm) return false;
@@ -606,7 +609,7 @@ export function computeHeadAvailableBalance(params: {
 
     // Filter expenses to AAA bank account ONLY
     const targetNorm = (accountHead || '').replace(/-NS$|-AAA$/i, '').trim().toUpperCase();
-    const headExpenditure = allVouchers
+    const headExpenditure = liveVouchers
       .filter((v) => {
         const vNorm = (v.accountHead || '').replace(/-NS$|-AAA$/i, '').trim().toUpperCase();
         if (vNorm !== targetNorm) return false;
@@ -649,7 +652,7 @@ export function computeHeadAvailableBalance(params: {
     const dynamicReceipts = computeDynamicBankReceipts(dedicatedBankKey);
     const allocatedCeiling = opening + dynamicReceipts;
 
-    const headExpenditure = allVouchers
+    const headExpenditure = liveVouchers
       .filter((v) => {
         if (excludeVoucherSrNo !== undefined && v.srNo === excludeVoucherSrNo) return false;
         if (v.accountHead === accountHead) return true;
@@ -678,7 +681,7 @@ export function computeHeadAvailableBalance(params: {
   // Other General Bank Accounts / Heads (Generic fallback):
   // Standard allocation ceiling and matching account expenses
   const allocatedCeiling = defaultCeilings[accountHead] ?? 0;
-  const headExpenditure = allVouchers
+  const headExpenditure = liveVouchers
     .filter((v) => {
       if (v.accountHead !== accountHead) return false;
       if (excludeVoucherSrNo !== undefined && v.srNo === excludeVoucherSrNo) return false;

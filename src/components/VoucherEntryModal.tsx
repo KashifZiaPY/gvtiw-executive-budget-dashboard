@@ -21,6 +21,7 @@ import { formatSaveErrorMessage } from '../lib/voucherSync';
 import { toIsoDate, formatPakistaniDate } from '../lib/formatters';
 import { entryBankOpeningReceipts } from '../lib/entryBankBalance';
 import { AnimatedSplashLogos } from './AnimatedSplashLogos';
+import { activeVouchers, isCancelledVoucher } from '../lib/voucherStatus';
 import {
   computeHeadAvailableBalance,
   syncLiveNsAndAaaHeadBudgets,
@@ -443,7 +444,7 @@ export const VoucherEntryModal: React.FC<VoucherEntryModalProps> = ({
     const opening = src.opening;
     const dynamicReceipts = src.receipts;
 
-    const totalPaymentsInThisBank = existingVouchers
+    const totalPaymentsInThisBank = activeVouchers(existingVouchers)
       .filter((v) => v.bankAccount === bankAccount && (!voucherToAmend || v.srNo !== voucherToAmend.srNo))
       .reduce((sum, v) => sum + (v.chequeAmountNet || 0) + (v.incomeTaxAmount || 0) + (v.praAmount || 0), 0);
 
@@ -659,6 +660,19 @@ export const VoucherEntryModal: React.FC<VoucherEntryModalProps> = ({
   }, [payeeName]);
 
   if (!isOpen) return null;
+  // A CANCELLED voucher is permanent audit record: no amend, no
+  // delete, whatever caller passed it here (backend guards too).
+  if (voucherToAmend && isCancelledVoucher(voucherToAmend)) {
+    return (
+      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4" role="alertdialog" aria-label="Cancelled voucher">
+        <div className="w-full max-w-md rounded-2xl bg-white p-6 text-slate-900 shadow-2xl">
+          <h3 className="text-lg font-extrabold text-rose-700">CANCELLED — Not Paid</h3>
+          <p className="mt-2 text-sm font-semibold">{voucherToAmend.voucherNo || `Sr.# ${voucherToAmend.srNo}`} was cancelled unpaid and is retained for audit only. It cannot be amended or deleted.</p>
+          <button onClick={onClose} className="mt-4 px-4 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold cursor-pointer">Close</button>
+        </div>
+      </div>
+    );
+  }
 
   // Handle Payee Select
   const handleSelectPayee = (payee: PayeeRecord) => {
@@ -747,6 +761,7 @@ export const VoucherEntryModal: React.FC<VoucherEntryModalProps> = ({
   // Strict LIFO Delete Voucher Handler
   const handleDeleteCurrentVoucher = () => {
     if (!voucherToAmend || !onDeleteVoucher) return;
+    if (isCancelledVoucher(voucherToAmend)) { setErrorMsg('CANCELLED — Not Paid: a cancelled voucher is a permanent audit record and cannot be deleted.'); return; }
     if (!isLatestVoucher) {
       setErrorMsg(
         `⚠️ STRICT LIFO CASH BOOK SEQUENCE RULE:\nOnly the latest voucher (Sr. #${maxExistingSrNo}) can be deleted first. Voucher #${voucherToAmend.srNo} cannot be deleted out of sequence.`
@@ -853,6 +868,7 @@ export const VoucherEntryModal: React.FC<VoucherEntryModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (voucherToAmend && isCancelledVoucher(voucherToAmend)) { setErrorMsg('CANCELLED — Not Paid: a cancelled voucher cannot be amended.'); return; }
     if (!validateForm()) return;
 
     let targetSrNo: number;

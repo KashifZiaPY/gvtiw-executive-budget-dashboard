@@ -7,6 +7,7 @@ import { formatPakistaniDate } from '../lib/formatters';
 import { isRealChequeNo } from '../lib/paymentEvidence';
 import { isExactAaaBank } from '../lib/exceptionsTieOut';
 import { OFFICIAL_SIGNATORIES } from '../types';
+import { isCancelledVoucher } from '../lib/voucherStatus';
 import { AccountHeadDisplay } from './AccountHeadTag';
 import {
   computeHeadAvailableBalance,
@@ -231,6 +232,25 @@ export const PaymentApprovalForm: React.FC<PaymentApprovalFormProps> = ({
   }, [isModal, onClose]);
 
   if (!voucher) return null;
+
+  // The guard lives INSIDE the official form, so every door (Matrix,
+  // Admin, Reports, CashBook, Head, Director, entry success, Print
+  // Center) is closed at once: a CANCELLED voucher can never render
+  // as a clean, signable PAF or Sanction Order.
+  if (isCancelledVoucher(voucher)) {
+    return (
+      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4" role="alertdialog" aria-label="Cancelled voucher">
+        <div className="w-full max-w-md rounded-2xl bg-white p-6 text-slate-900 shadow-2xl">
+          <h3 className="text-lg font-extrabold text-rose-700">CANCELLED — Not Paid</h3>
+          <p className="mt-2 text-sm font-semibold">
+            {voucher.voucherNo || `Sr.# ${voucher.srNo}`} was cancelled unpaid and is retained for audit only.
+            No official Payment Approval Form or Sanction Order can be printed for it.
+          </p>
+          {onClose && <button onClick={onClose} className="mt-4 px-4 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold cursor-pointer">Close</button>}
+        </div>
+      </div>
+    );
+  }
 
   const handlePrint = () => {
     window.print();

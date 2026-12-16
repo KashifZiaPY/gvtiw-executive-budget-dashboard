@@ -68,6 +68,8 @@ import { ExceptionsTieOut } from './ExceptionsTieOut';
 import { formatPKR, toIsoDate, formatPakistaniDate } from '../lib/formatters';
 import { notifySyncStatus, formatSaveErrorMessage, formatDeleteErrorMessage } from '../lib/voucherSync';
 import { appsScriptPost, pingAppsScriptEndpoint, APPS_SCRIPT_ENDPOINT } from '../lib/appsScriptApi';
+import { isCancelledVoucher } from '../lib/voucherStatus';
+import { CancelVoucherModal } from './CancelVoucherModal';
 
 interface AdminHubModuleProps {
   darkMode: boolean;
@@ -236,6 +238,7 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
 
   // Payment Approval Form (PAF) Print Modal State
   const [voucherForPAF, setVoucherForPAF] = useState<MasterVoucher | null>(null);
+  const [voucherToCancel, setVoucherToCancel] = useState<MasterVoucher | null>(null);
 
   // -------------------------------------------------------------
   // 6. BANK CHARGE FORM STATE
@@ -1155,6 +1158,11 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
       return;
     }
 
+    if (isCancelledVoucher(v)) {
+      setPopupModal({ isOpen: true, type: 'warning', title: 'CANCELLED — Not Paid',
+        message: `${v.voucherNo} is a permanent audit record and cannot be deleted. A cancelled latest voucher locks LIFO deletion beneath it.` });
+      return;
+    }
     if (v.srNo !== maxExistingSrNo) {
       setPopupModal({
         isOpen: true,
@@ -1280,6 +1288,11 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
   // Otherwise, open regular Voucher Entry / Amend dialogue.
   // -------------------------------------------------------------
   const handleInitiateAmend = (v: MasterVoucher) => {
+    if (isCancelledVoucher(v)) {
+      setPopupModal({ isOpen: true, type: 'warning', title: 'CANCELLED — Not Paid',
+        message: `${v.voucherNo} was cancelled unpaid and is retained for audit only. It cannot be amended.` });
+      return;
+    }
     if (isBankChargeVoucher(v)) {
       // 🏛️ LOGICAL OFFICER ROUTING:
       // If serial is related to bank charges, open the dedicated Bank Charge Amend dialogue!
@@ -1666,6 +1679,7 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
         (v.chequeNoNet && v.chequeNoNet.toLowerCase().includes(q)) ||
         (v.chequeDate && v.chequeDate.toLowerCase().includes(q)) ||
         (v.ntnCnic && v.ntnCnic.toLowerCase().includes(q)) ||
+        (isCancelledVoucher(v) ? 'cancelled — not paid' : (v.entryStatus || '').toLowerCase()).includes(q) ||
         String(v.srNo).includes(q);
       return matchesBank && matchesSearch;
     });
@@ -2478,6 +2492,7 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                   ) : (
                     filteredVouchers.map((v) => {
                       const isLatest = v.srNo === maxExistingSrNo;
+                      const cancelled = isCancelledVoucher(v);
                       return (
                         <tr
                           key={v.srNo}
@@ -2496,6 +2511,7 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                           </td>
                           <td className="py-3 px-3 font-mono font-semibold text-indigo-600 dark:text-indigo-400">
                             {v.voucherNo}
+                            {cancelled && <span className="mt-1 block w-fit rounded-full border border-rose-500 bg-rose-100 px-2 py-0.5 text-[9px] font-black tracking-wide text-rose-800">CANCELLED — Not Paid</span>}
                           </td>
                           <td className="py-3 px-3 font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
                             {v.chequeDate || v.billDate || '-'}
@@ -2542,7 +2558,11 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                             {formatPKR(v.chequeAmountNet ?? v.billAmountGross ?? 0)}
                           </td>
                           <td className="py-3 px-3 text-center whitespace-nowrap">
-                            {isLatest ? (
+                            {cancelled ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono bg-rose-100 text-rose-800 border border-rose-500">
+                                Permanent audit record
+                              </span>
+                            ) : isLatest ? (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-300 dark:border-rose-800">
                                 LIFO Delete Ready
                               </span>
@@ -2554,6 +2574,9 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                           </td>
                           <td className="py-3 px-3 text-right whitespace-nowrap">
                             <div className="flex items-center justify-end gap-1.5">
+                              {cancelled ? (
+                                <span className="text-[10px] font-black text-rose-600" title="No PAF, evidence, amend, delete or re-cancel">Audit record only</span>
+                              ) : (<>
                               <button
                                 onClick={() => handleInitiateAmend(v)}
                                 className={`p-1.5 rounded-lg border cursor-pointer transition-all ${
@@ -2596,6 +2619,14 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
                                 <span>PAF</span>
                               </button>
                               <PaymentEvidenceButton voucher={v} />
+                              <button
+                                onClick={() => setVoucherToCancel(v)}
+                                className="p-1.5 rounded-lg border border-rose-400 text-rose-700 dark:text-rose-300 hover:bg-rose-50 cursor-pointer transition-all"
+                                title={`Cancel Voucher #${v.srNo} unpaid (permanent, reason in Audit Log)`}
+                              >
+                                <Ban className="w-3.5 h-3.5" />
+                              </button>
+                              </>)}
                             </div>
                           </td>
                         </tr>
@@ -3666,6 +3697,13 @@ export const AdminHubModule: React.FC<AdminHubModuleProps> = ({
       {/* ------------------------------------------------------------- */}
       {/* 21.10 PAYMENT APPROVAL FORM (PAF) MODAL (A4 PRINT & EXPORT)    */}
       {/* ------------------------------------------------------------- */}
+      {voucherToCancel && (
+        <CancelVoucherModal
+          voucher={voucherToCancel}
+          onClose={() => setVoucherToCancel(null)}
+          onCancelled={(c) => setVouchers((prev) => prev.map((x) => x.srNo === c.srNo ? c : x))}
+        />
+      )}
       {voucherForPAF && (
         <PaymentApprovalForm
           voucher={voucherForPAF}

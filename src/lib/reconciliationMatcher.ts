@@ -8,6 +8,7 @@ import {
   resolveBankKeyFromAccount,
 } from './reportingEngine';
 import { ManualUnpresentedCheque, ddmmyyyyToIso, isoToDdmmyyyy } from '../components/DirectorReconReport';
+import { activeVouchers, entryBelongsToCancelled } from './voucherStatus';
 
 export type CandidateType =
   | 'NET_CHEQUE'
@@ -113,8 +114,9 @@ export function extractReconciliationCandidates(options: {
       .filter((c) => c && c !== '—' && c !== '0')
   );
 
-  // Filter vouchers for this bank account
-  const matchedVouchers = liveVouchers.filter(
+  // Filter vouchers for this bank account. CANCELLED vouchers are
+  // never reconciliation candidates and never suppress a CashBook row.
+  const matchedVouchers = activeVouchers(liveVouchers).filter(
     (v) => resolveBankKeyFromAccount(v.bankAccount) === selectedAccountKey
   );
 
@@ -213,6 +215,7 @@ export function extractReconciliationCandidates(options: {
     // Standalone Cash Book payments (e.g. Bank Charges / Debits)
     if (cashBookState && Array.isArray(cashBookState.entries)) {
       cashBookState.entries.forEach((e, idx) => {
+        if (entryBelongsToCancelled(e, liveVouchers)) return; // stale cache leg of a cancelled voucher
         const amt = Number(e.payments) || 0;
         if (amt > 0 || e.entryType === 'PAYMENT' || e.entryType === 'TAX_DEDUCTION') {
           const rawDate = e.date || '';

@@ -3,6 +3,7 @@
 // edits, deletes or recalculates any official figure — it only reports.
 // Tolerance is Rs. 1 so paisa rounding never becomes noise.
 import type { BankAccountKey, CashBookAccountState, MasterVoucher } from '../data/cashBookData';
+import { activeVouchers, isCancelledVoucher, isUnknownVoucherStatus } from './voucherStatus';
 
 export type ExceptionSeverity = 'High' | 'Review' | 'Info';
 export interface TieOutException {
@@ -12,7 +13,7 @@ export interface TieOutException {
 export interface TieOutCheck {
   label: string; status: 'Passed' | 'Needs review' | 'Not checked'; detail: string;
 }
-export interface TieOutResult { checks: TieOutCheck[]; exceptions: TieOutException[]; voucherCount: number; cashBookRows: number; }
+export interface TieOutResult { checks: TieOutCheck[]; exceptions: TieOutException[]; voucherCount: number; activeCount: number; cancelledCount: number; cashBookRows: number; }
 
 // Exact bank names the CashBook builder accepts (apiEngine BANK_NAME_TO_KEY).
 // A voucher outside this list is silently skipped by the CashBooks, so this
@@ -94,12 +95,17 @@ export function runTieOut(
     finish('CashBook opening + receipts − payments = closing', b, `${keys.length} CashBooks, ${cashBookRows} rows, within Rs. 1`);
   }
 
+  // CANCELLED split: every financial check is active-only; identity
+  // integrity (duplicate number/Sr, status token) keeps every retained
+  // row. A cancelled row must never raise a payment exception.
+  const active = activeVouchers(vouchers);
+  const cancelled = vouchers.filter(isCancelledVoucher);
   const ref = (v: MasterVoucher) => v.voucherNo || `Sr ${v.srNo}`;
   const bank = (v: MasterVoucher) => EXACT_BANK_TO_KEY[(v.bankAccount||'').trim()] || 'Unknown bank';
 
   // 2/3. Voucher arithmetic (blank excluding-tax is Info, never an error)
   b = ex.length; let blankExcl = 0;
-  for (const v of vouchers) {
+  for (const v of active) {
     if (num(v.billAmtExclTax) > 0) {
       const exp = num(v.billAmtExclTax)+num(v.gstAmount)+num(v.praTaxOnBill);
       if (Math.abs(exp-num(v.billAmountGross))>TOL) add('Review','Voucher gross split',bank(v),ref(v),'Excluding tax + GST + PRA on bill does not equal gross',rs(exp),rs(v.billAmountGross),rs(v.billAmountGross-exp));
@@ -110,11 +116,11 @@ export function runTieOut(
   if (blankExcl) add('Info','Excluding-tax blank','Vouchers',`${blankExcl} vouchers`,'Excluding-tax amount is blank, so the gross split cannot be checked for these. Known old entries.');
 
   b = ex.length;
-  for (const v of vouchers) if (num(v.billAmountGross) > 0) {
+  for (const v of active) if (num(v.billAmountGross) > 0) {
     const exp = num(v.billAmountGross)-num(v.incomeTaxAmount)-num(v.praAmount);
     if (Math.abs(exp-num(v.chequeAmountNet))>TOL) add('High','Voucher net',bank(v),ref(v),'Gross − income tax − PRA paid does not equal net cheque',rs(exp),rs(v.chequeAmountNet),rs(v.chequeAmountNet-exp));
   }
-  finish('Voucher net = gross − income tax − PRA paid', b, `${vouchers.length} vouchers within Rs. 1`);
+  finish('Voucher net = gross − income tax − PRA paid', b, `${active.length} active vouchers within Rs. 1`);
 
   // 4. Duplicates
   b = ex.length; const byNo = new Map<string, MasterVoucher[]>();
@@ -122,8 +128,13 @@ export function runTieOut(
   byNo.forEach((list,k)=>{ if(list.length>1) add('High','Duplicate voucher number',list.map(bank).join('/'),k,`Same voucher number on ${list.length} vouchers (Sr ${list.map(v=>v.srNo).join(', ')})`); });
   finish('Duplicate voucher numbers', b, 'None');
 
+  b = ex.length; const bySr = new Map<number, MasterVoucher[]>();
+  vouchers.forEach(v=>{ if(v.srNo) bySr.set(v.srNo,[...(bySr.get(v.srNo)||[]),v]); });
+  bySr.forEach((list,sr)=>{ if(list.length>1) add('High','Duplicate Sr.#',list.map(bank).join('/'),`Sr ${sr}`,`Same Sr.# on ${list.length} vouchers (${list.map(ref).join(', ')})`); });
+  finish('Duplicate Sr.# (cancelled rows included)', b, 'None');
+
   b = ex.length; const byChq = new Map<string,string[]>();
-  for (const v of vouchers) {
+  for (const v of active) {
     const legs: [string,string][] = [['NET',v.chequeNoNet],['PRA',v.chequeNoPra],['IT',v.chequeNoIncomeTax]];
     for (const [leg,chq] of legs) if (isRealCheque(chq, v.bankAccount)) {
       const k = `${bank(v)}|${chq.trim().toUpperCase()}`; byChq.set(k,[...(byChq.get(k)||[]),`${ref(v)} ${leg}`]);
@@ -132,16 +143,16 @@ export function runTieOut(
   byChq.forEach((list,k)=>{ if(list.length>1){ const [bk,chq]=k.split('|'); add('High','Duplicate cheque number',bk,chq,`Same real cheque used ${list.length} times: ${list.join('; ')}`); } });
   finish('Duplicate real cheque numbers (same bank)', b, 'None — AAA cheque text (Director Office payment) and blank / 0 / named placeholders ignored');
 
-  // 5. Missing fields, dates, bank, amounts
+  // 5. Missing fields, dates, bank, amounts (active payment fields)
   b = ex.length;
-  for (const v of vouchers) {
+  for (const v of active) {
     const missing = [!v.voucherNo?.trim()&&'voucher no', !(v.chequeDate||v.billDate)?.trim()&&'date', !v.payeeName?.trim()&&'payee', !v.accountHead?.trim()&&'account head', !v.bankAccount?.trim()&&'bank'].filter(Boolean);
     if (missing.length) add('Review','Missing fields',bank(v),ref(v),`Missing: ${missing.join(', ')}`);
   }
   finish('Missing voucher no / date / payee / head / bank', b, 'None missing');
 
   b = ex.length; const fyStart=new Date(2026,6,1), fyEnd=new Date(2027,5,30,23,59,59);
-  for (const v of vouchers) { const raw=(v.chequeDate||v.billDate||'').trim(); if(!raw) continue; const d=parseVoucherDate(raw);
+  for (const v of active) { const raw=(v.chequeDate||v.billDate||'').trim(); if(!raw) continue; const d=parseVoucherDate(raw);
     if (!d) add('High','Voucher dates',bank(v),ref(v),'Date does not exist or cannot be read','Real date',raw);
     else if (d<fyStart||d>fyEnd) add('Review','Voucher dates',bank(v),ref(v),'Date is outside FY 2026-27','01-Jul-2026 to 30-Jun-2027',raw);
     else if (d>today) add('Review','Voucher dates',bank(v),ref(v),'Date is in the future','Not after today',raw);
@@ -149,12 +160,12 @@ export function runTieOut(
   finish('Invalid / future / outside-FY dates', b, 'All dates real and inside FY 2026-27');
 
   b = ex.length;
-  for (const v of vouchers) if (v.bankAccount?.trim() && !EXACT_BANK_TO_KEY[v.bankAccount.trim()])
+  for (const v of active) if (v.bankAccount?.trim() && !EXACT_BANK_TO_KEY[v.bankAccount.trim()])
     add('High','Unknown bank','Vouchers',ref(v),'Bank name is not one of the six exact CashBook banks, so this voucher is skipped by the CashBooks','Exact bank name',v.bankAccount);
   finish('Unknown bank (exact CashBook names)', b, 'Every voucher bank is recognised');
 
   b = ex.length;
-  for (const v of vouchers) {
+  for (const v of active) {
     const neg = [['gross',v.billAmountGross],['net',v.chequeAmountNet],['GST',v.gstAmount],['PRA paid',v.praAmount],['income tax',v.incomeTaxAmount]].filter(([,n])=>num(n as number)<0).map(([x])=>x);
     if (neg.length) add('High','Amounts',bank(v),ref(v),`Negative amount: ${neg.join(', ')}`);
     else if (num(v.billAmountGross)<=0) add('High','Amounts',bank(v),ref(v),'Gross amount is zero or blank','Above zero',rs(v.billAmountGross));
@@ -169,12 +180,33 @@ export function runTieOut(
   else {
     for (const k of keys) {
       // builder only adds legs above zero; mirror that exactly
-      const exact = vouchers.filter(v=>EXACT_BANK_TO_KEY[(v.bankAccount||'').trim()]===k)
+      const exact = active.filter(v=>EXACT_BANK_TO_KEY[(v.bankAccount||'').trim()]===k)
         .reduce((a,v)=>a+(num(v.chequeAmountNet)>0?num(v.chequeAmountNet):0)+(num(v.incomeTaxAmount)>0?num(v.incomeTaxAmount):0)+(num(v.praAmount)>0?num(v.praAmount):0),0);
       if (Math.abs(exact-num(states[k]!.totalPayments))>TOL) add('Review','Cache consistency',k,'Payments','Loaded CashBook payments differ from loaded voucher NET+IT+PRA legs — usually one cache is older; Sync and recheck',rs(exact),rs(states[k]!.totalPayments),rs(states[k]!.totalPayments-exact));
     }
     finish('CashBook payments vs voucher legs (cache consistency)', b, 'Loaded caches agree. Note: CashBook payments are built from vouchers, so this is not an independent sheet proof.');
   }
+
+  // 7. Cancelled rows and status tokens. Reason/audit presence is NOT
+  // checked here: the Audit Log is not loaded inside Exceptions, and no
+  // comparison is invented. The leg check is cache consistency only
+  // (derived CashBooks are built from vouchers) — it cannot prove the
+  // sheet legs were removed; the backend verified that at cancel time.
+  b = ex.length;
+  for (const v of vouchers) if (isUnknownVoucherStatus(v.entryStatus))
+    add('Review','Unknown voucher status',bank(v),ref(v),'Status is not New / Updated / CANCELLED — figures keep it as active until a human decides','Known status',String(v.entryStatus));
+  finish('Voucher status tokens known', b, 'Every status is blank, New, Updated or CANCELLED');
+
+  b = ex.length;
+  for (const v of cancelled) {
+    const missing = [!v.voucherNo?.trim()&&'voucher no', !v.accountHead?.trim()&&'account head', !v.bankAccount?.trim()&&'bank'].filter(Boolean);
+    if (missing.length) add('Review','Cancelled voucher identity',bank(v),ref(v),`Cancelled row missing: ${missing.join(', ')} — audit integrity, not a payment exception`);
+    for (const k of keys) {
+      const legs = (states![k]!.entries||[]).filter(e => e.entryType==='PAYMENT' && ((v.voucherNo && e.voucherSerial===v.voucherNo) || e.vNo===String(v.srNo)));
+      if (legs.length) add('High','Cancelled voucher legs',k,ref(v),`${legs.length} payment leg(s) for a CANCELLED voucher in the loaded CashBook cache — Sync and recheck; if it stays, do not enter further until checked`,'No legs',`${legs.length} leg(s)`);
+    }
+  }
+  finish('Cancelled vouchers retained, not paid', b, cancelled.length ? `${cancelled.length} cancelled row(s) retained with original values, no legs in the loaded caches, excluded from every financial check above` : 'None cancelled');
 
   checks.push(
     { label:'Account head in master list', status:'Not checked', detail:'Built-in head list can lag a new live head — flagging it would create false alarms.' },
@@ -182,5 +214,5 @@ export function runTieOut(
   );
   const order = { High:0, Review:1, Info:2 } as const;
   ex.sort((a,c)=>order[a.severity]-order[c.severity] || a.check.localeCompare(c.check));
-  return { checks, exceptions: ex, voucherCount: vouchers.length, cashBookRows };
+  return { checks, exceptions: ex, voucherCount: vouchers.length, activeCount: active.length, cancelledCount: cancelled.length, cashBookRows };
 }

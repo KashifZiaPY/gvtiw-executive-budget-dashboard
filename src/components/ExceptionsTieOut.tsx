@@ -33,7 +33,7 @@ export const ExceptionsTieOut: React.FC<{ darkMode: boolean; vouchers: MasterVou
   const exportCsv = () => {
     const lines = [
       q('GVTIW 33028 — Exceptions & Tie-Out (read-only)'),
-      q(`Vouchers: ${result.voucherCount} | CashBook rows: ${result.cashBookRows} | Passed: ${count('Passed')} | Needs review: ${count('Needs review')} | Not checked: ${count('Not checked')}`),
+      q(`Vouchers: ${result.voucherCount} retained (${result.activeCount} active, ${result.cancelledCount} cancelled) | CashBook rows: ${result.cashBookRows} | Passed: ${count('Passed')} | Needs review: ${count('Needs review')} | Not checked: ${count('Not checked')}`),
       '', ['CHECK','STATUS','DETAIL'].map(q).join(','),
       ...result.checks.map(c => [c.label, c.status, c.detail].map(q).join(',')),
       '', ['SEVERITY','CHECK','SOURCE','REFERENCE','ISSUE','EXPECTED','ACTUAL','DIFFERENCE'].map(q).join(','),
@@ -50,7 +50,7 @@ export const ExceptionsTieOut: React.FC<{ darkMode: boolean; vouchers: MasterVou
             <h3 className="text-lg font-black text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
               <ShieldCheck className="w-5 h-5" /> Exceptions &amp; Tie-Out
             </h3>
-            <p className="text-xs text-slate-500 mt-1">Read-only control check. Nothing is fixed, edited or recalculated. {result.voucherCount} vouchers · {result.cashBookRows} CashBook rows · tolerance Rs. 1.</p>
+            <p className="text-xs text-slate-500 mt-1">Read-only control check. Nothing is fixed, edited or recalculated. {result.voucherCount} vouchers retained ({result.activeCount} active, {result.cancelledCount} cancelled) · {result.cashBookRows} CashBook rows · tolerance Rs. 1.</p>
           </div>
           <div className="flex gap-2">
             <button type="button" onClick={() => setTick(t => t + 1)} className="px-3 py-2 rounded-xl border border-emerald-700 text-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center gap-1 cursor-pointer"><RefreshCw className="w-3.5 h-3.5" /> Recheck</button>

@@ -31,7 +31,7 @@ import { clearSensitiveCachesOnLock, purgeStoredAppsScriptEndpoint } from './lib
 import { resetPayeeListCache } from './lib/payeeList';
 import { resetPaymentEvidenceCache } from './lib/paymentEvidence';
 import { DataHealthBanner } from './components/DataHealthPanel';
-import { overallDataHealth, resetDataHealthSession } from './lib/dataHealth';
+import { beginDataSync, endDataSync, overallDataHealth, resetDataHealthSession } from './lib/dataHealth';
 import { resetHeadBudgetMemory } from './lib/headBalanceService';
 
 export type ActiveModuleTab = 'DASHBOARD' | 'CASHBOOK' | 'VOUCHERS' | 'REPORTS' | 'ADMIN';
@@ -90,9 +90,6 @@ export default function App() {
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  // Load fix: the public core has painted but the private heads read
-  // is still landing, so the figures on screen are not fully live yet.
-  const [headsPending, setHeadsPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Custom Logo State (Persisted in browser localStorage & Server Sync, with built-in official fallbacks)
@@ -245,7 +242,7 @@ export default function App() {
     // An in-flight cycle belongs to the old session: its first paint
     // and its final payload are both dropped, never shown or kept.
     pollRef.current.sequence++; pollRef.current.inFlight = false;
-    setHeadsPending(false); setIsRefreshing(false);
+    setIsRefreshing(false);
     setIsUnlocked(false);
     setStoredPin('');
     setSessionRole('admin');
@@ -272,6 +269,11 @@ export default function App() {
   const fetchDashboardData = useCallback(async (isSilent = false) => {
     if (isSilent && (pollRef.current.inFlight || document.hidden || Date.now() < pollRef.current.nextAt)) return;
     const sequence = ++pollRef.current.sequence; pollRef.current.inFlight = true;
+    // Sync UX: the cycle token starts synchronously, before any await,
+    // so a refresh/return shows the subtle Syncing chip from the first
+    // frame, never one frame of yellow. Token, not a counter: a
+    // preempted or locked-out cycle's finally cannot clear this one.
+    const syncToken = beginDataSync();
     if (!isSilent) setIsRefreshing(true);
     try {
       // First load, Sync Now and retry are fresh (memo, cooldown and
@@ -285,7 +287,7 @@ export default function App() {
         fresh: !isSilent,
         onFirstPaint: (first) => {
           if (sequence !== pollRef.current.sequence) return;
-          setData(first); setError(null); setHeadsPending(true);
+          setData(first); setError(null);
         },
       });
       if (sequence !== pollRef.current.sequence) return;
@@ -297,7 +299,8 @@ export default function App() {
       console.error('Error fetching dashboard:', err);
       setError(err.message || 'Error loading financial ledger');
     } finally {
-      if (sequence === pollRef.current.sequence) { pollRef.current.inFlight = false; setLoading(false); setIsRefreshing(false); setHeadsPending(false); }
+      endDataSync(syncToken);
+      if (sequence === pollRef.current.sequence) { pollRef.current.inFlight = false; setLoading(false); setIsRefreshing(false); }
     }
   }, []);
 
@@ -333,6 +336,16 @@ export default function App() {
 
     return () => clearInterval(timer);
   }, [autoSyncInterval, fetchDashboardData, isUnlocked]);
+
+  // Returning to a hidden/sleeping tab starts a cycle at once (the
+  // silent guards still apply: in-flight and failure backoff are
+  // respected), instead of up to 20 s of old data labelled live.
+  useEffect(() => {
+    if (!isUnlocked) return;
+    const onVisible = () => { if (!document.hidden) fetchDashboardData(true); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [fetchDashboardData, isUnlocked]);
 
   // Export Excel / CSV Handler
   const handleExportCSV = async () => {
@@ -523,15 +536,6 @@ export default function App() {
       {/* MAIN ACTIVE MODULE CANVAS                                      */}
       {/* ------------------------------------------------------------- */}
       <DataHealthBanner />
-      {headsPending ? (
-        <div role="status" className="mx-4 mt-3 rounded-xl border-2 border-emerald-600 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-950">
-          Head openings &amp; budgets still refreshing — figures below are not fully live yet. They update automatically when that read lands.
-        </div>
-      ) : loading && (
-        <div role="status" className="mx-4 mt-3 rounded-xl border-2 border-emerald-600 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-950">
-          Last good data — refreshing…{data.lastSyncedAt ? ` Last good sync: ${new Date(data.lastSyncedAt).toLocaleString('en-GB')}.` : ''} Figures update when this session's first sync lands.
-        </div>
-      )}
       <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-8 py-5 space-y-6">
         {activeModule === 'DASHBOARD' && (
           <>

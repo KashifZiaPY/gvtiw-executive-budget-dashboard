@@ -7,6 +7,7 @@ import {
   isEvidenceAdmin,
 } from '../lib/paymentEvidence';
 import { PaymentEvidenceModal } from './PaymentEvidenceModal';
+import { isCancelledVoucher } from '../lib/voucherStatus';
 
 // =============================================================
 // PAYMENT EVIDENCE button — sits right after the PAF button in
@@ -31,6 +32,7 @@ export const PaymentEvidenceButton: React.FC<PaymentEvidenceButtonProps> = ({ vo
   const { records, failed } = usePaymentEvidenceIndex();
 
   if (!isEvidenceAdmin()) return null;
+  if (isCancelledVoucher(voucher)) return null; // before the loading state: a slow index never offers the door
 
   const state = records ? getVoucherEvidenceState(voucher, records) : null;
   if (state && state.state === 'none') return null;

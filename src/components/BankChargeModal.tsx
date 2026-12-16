@@ -5,6 +5,7 @@ import { MasterVoucher, INSTITUTIONAL_BANK_ACCOUNTS, BankAccountKey } from '../d
 import { MASTER_ACCOUNT_HEADS } from '../data/voucherMasterLists';
 import { formatPKR, toIsoDate } from '../lib/formatters';
 import { formatSaveErrorMessage } from '../lib/voucherSync';
+import { isCancelledVoucher } from '../lib/voucherStatus';
 
 // -----------------------------------------------------------------------------
 // 1. LOGICAL OFFICER IDENTIFIERS & RESOLVERS
@@ -177,6 +178,19 @@ export const BankChargeModal: React.FC<BankChargeModalProps> = ({
   }, [isOpen, isSubmitting, onClose]);
 
   if (!isOpen) return null;
+  // A CANCELLED voucher is permanent audit record: no amend, no
+  // delete, whatever caller passed it here (backend guards too).
+  if (voucherToAmend && isCancelledVoucher(voucherToAmend)) {
+    return (
+      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4" role="alertdialog" aria-label="Cancelled voucher">
+        <div className="w-full max-w-md rounded-2xl bg-white p-6 text-slate-900 shadow-2xl">
+          <h3 className="text-lg font-extrabold text-rose-700">CANCELLED — Not Paid</h3>
+          <p className="mt-2 text-sm font-semibold">{voucherToAmend.voucherNo || `Sr.# ${voucherToAmend.srNo}`} was cancelled unpaid and is retained for audit only. It cannot be amended or deleted.</p>
+          <button onClick={onClose} className="mt-4 px-4 py-2 rounded-xl bg-emerald-700 text-white text-sm font-bold cursor-pointer">Close</button>
+        </div>
+      </div>
+    );
+  }
 
   const currentYear = new Date(date).getFullYear();
   const nextSr = maxExistingSrNo + 1;

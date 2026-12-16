@@ -8,7 +8,7 @@
  */
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { useDataHealth } from './DataHealthPanel';
-import { overallDataHealth } from '../lib/dataHealth';
+import { syncPresentation } from '../lib/dataHealth';
 import {
   LayoutDashboard,
   BookOpen,
@@ -128,7 +128,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   }, [activeModule, activeReportTab]);
   // Right-flipping flyout for collapsed (icons-only) mode.
   const [flyoutOpen, setFlyoutOpen] = useState(false);
-  const dataHealthLabel = overallDataHealth(useDataHealth()).label;
+  const dataHealthLabel = syncPresentation(useDataHealth()).label;
 
   // Collapsible section labels.
   const [closedSections, setClosedSections] = useState<Record<string, boolean>>({});

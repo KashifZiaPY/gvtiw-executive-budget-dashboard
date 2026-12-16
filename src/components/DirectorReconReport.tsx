@@ -59,6 +59,7 @@ import { PaymentApprovalForm } from './PaymentApprovalForm';
 import { PinLockScreen } from './PinLockScreen';
 import { AiReconciliationDifferenceModal } from './AiReconciliationDifferenceModal';
 import { formatPakistaniDate, reportFaceLine } from '../lib/formatters';
+import { activeVouchers, entryBelongsToCancelled, isCancelledVoucher } from '../lib/voucherStatus';
 
 export interface DirectorReconReportProps {
   initialAccountKey?: BankAccountKey;
@@ -915,6 +916,10 @@ export function DirectorReconciliationReport({
 
   // Handler to open Payment Approval Form (PAF) for a specific payment voucher
   const handleOpenPAF = (p: LivePaymentRow) => {
+    // Cancelled guard before the raw voucher AND before synthesis.
+    const cancelledHit = (p.voucherObj && isCancelledVoucher(p.voucherObj)) ? p.voucherObj
+      : liveVouchers.find((v) => isCancelledVoucher(v) && p.voucherNo && v.voucherNo?.toLowerCase() === p.voucherNo.toLowerCase());
+    if (cancelledHit) { alert(`${cancelledHit.voucherNo || 'This voucher'} is CANCELLED — Not Paid. No official PAF can be printed for it.`); return; }
     if (p.voucherObj) {
       if (onOpenPAF && p.voucherNo) {
         onOpenPAF(p.voucherNo);
@@ -1035,7 +1040,7 @@ export function DirectorReconciliationReport({
     const list: LivePaymentRow[] = [];
 
     // 1. Filter vouchers belonging to selected bank account
-    const matchedVouchers = liveVouchers.filter(
+    const matchedVouchers = activeVouchers(liveVouchers).filter(
       (v) => resolveKnownBankKey(v.bankAccount) === selectedAccountKey
     );
 
@@ -1091,6 +1096,7 @@ export function DirectorReconciliationReport({
     const state = liveCashBookStates[selectedAccountKey];
     if (state && Array.isArray(state.entries)) {
       state.entries.forEach((e, idx) => {
+        if (entryBelongsToCancelled(e, liveVouchers)) return; // stale cache leg, never standalone
         if (
           e.entryType === 'PAYMENT' &&
           Number(e.payments) > 0 &&
@@ -1550,10 +1556,11 @@ export function DirectorReconciliationReport({
     if (!cleanInput || cleanInput.length < 2) return null;
 
     // 1. Search in live vouchers (scoped to active bank account first, then fallback to all)
-    const vouchersForAccount = liveVouchers.filter(
+    const activeLive = activeVouchers(liveVouchers); // a cancelled cheque never auto-fills a manual row
+    const vouchersForAccount = activeLive.filter(
       (v) => resolveKnownBankKey(v.bankAccount) === selectedAccountKey
     );
-    const searchVouchers = vouchersForAccount.length > 0 ? vouchersForAccount : liveVouchers;
+    const searchVouchers = vouchersForAccount.length > 0 ? vouchersForAccount : activeLive;
 
     for (const v of searchVouchers) {
       const vRawDate = v.chequeDate || v.billDate || asOnDate;
@@ -1597,6 +1604,7 @@ export function DirectorReconciliationReport({
     const state = liveCashBookStates[selectedAccountKey];
     if (state && Array.isArray(state.entries)) {
       for (const e of state.entries) {
+        if (entryBelongsToCancelled(e, liveVouchers)) continue;
         if (
           e.chequeNo &&
           e.chequeNo !== '0' &&

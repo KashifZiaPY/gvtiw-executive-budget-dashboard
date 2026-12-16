@@ -17,6 +17,12 @@ export interface DataSourceHealth {
   // first success, and an optional source nobody opened yet must not
   // raise a banner for a stale state from yesterday.
   attemptedThisSession: boolean;
+  // Transient presentation facts (sync UX, 2026-12-16), recomputed on
+  // every read and never persisted: a failure recorded this session
+  // (so it stays loud through its retry) and a background read in
+  // flight right now. The recorded state above is unchanged by them.
+  problemThisSession: boolean;
+  refreshing: boolean;
 }
 const DEFS = [
   ['dashboard', 'Dashboard summary', true], ['head-openings', 'Head openings', true],
@@ -37,13 +43,32 @@ const sessionAttempt = new Set<string>();
 // source is here it cannot claim live, however good its last read was,
 // because the figures on screen predate the read still landing.
 const sessionRefreshing = new Set<string>();
+const sessionProblems = new Set<string>();
+// Dashboard cycles in flight, by token: Sync Now can preempt a silent
+// cycle and Lock/relogin can overlap an old cycle's finally, so an old
+// end must never clear the new session's sync. Token -> startedAt (ms).
+const syncCycles = new Map<number, number>();
+let syncCycleSeq = 0;
+/** A required source whose last good read is older than this, with
+ *  nothing fetching, is genuinely old (hidden tab / sleep / paused).
+ *  Routine worst case is the heads: 180 s memo + <=20 s poll + the
+ *  cycle itself, and that window is in flight anyway. */
+export const SYNC_OLD_MS = 5 * 60 * 1000;
+/** A dashboard cycle still in flight after this is hung, not syncing
+ *  (the heads read itself times out at 120 s). */
+export const SYNC_HUNG_MS = 45 * 1000;
+export function beginDataSync(): number {
+  const id = ++syncCycleSeq; syncCycles.set(id, Date.now()); healthEvent(); return id;
+}
+export function endDataSync(id: number): void { if (syncCycles.delete(id)) healthEvent(); }
 /** Lock is a session boundary here too: the next login starts with no
  *  success or attempt claimed from the previous one, so an optional
  *  source nobody opened yet cannot raise a banner. */
-export function resetDataHealthSession(): void { sessionSuccess.clear(); sessionAttempt.clear(); sessionRefreshing.clear(); }
+export function resetDataHealthSession(): void { sessionSuccess.clear(); sessionAttempt.clear(); sessionRefreshing.clear(); sessionProblems.clear(); syncCycles.clear(); }
 function saved(): Saved { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { return {}; } }
 function persist(all: DataSourceHealth[]) {
-  try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(all.map((s) => [s.id, s])))); } catch {}
+  // Transient session facts are recomputed on read, never persisted.
+  try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(all.map((s) => { const { attemptedThisSession, problemThisSession, refreshing, ...kept } = s; return [s.id, kept]; })))); } catch {}
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(DATA_HEALTH_EVENT));
 }
 function healthBase(): DataSourceHealth[] {
@@ -55,6 +80,8 @@ function healthBase(): DataSourceHealth[] {
       shadowDetail: null, shadowCheckedAt: null, routeDetail: null, routeCheckedAt: null, ...old[id],
     } as DataSourceHealth;
     source.attemptedThisSession = sessionAttempt.has(id);
+    source.problemThisSession = sessionProblems.has(id);
+    source.refreshing = sessionRefreshing.has(id);
     if (source.state === 'live' && !sessionSuccess.has(id)) {
       source.state = 'stale';
       source.message = 'Last good data — not refreshed yet this session';
@@ -95,7 +122,7 @@ function update(id: string, patch: Partial<DataSourceHealth>) {
   const all = healthBase().map((s) => s.id === id ? { ...s, ...patch } : s); persist(all);
 }
 export function recordDataSuccess(id: string, rowCount: number | null = null) {
-  sessionSuccess.add(id); sessionAttempt.add(id);
+  sessionSuccess.add(id); sessionAttempt.add(id); sessionProblems.delete(id);
   const now = new Date().toISOString();
   update(id, { state: 'live', lastSuccessAt: now, lastAttemptAt: now, rowCount, message: id === 'tfc' ? 'Loaded from BOP_TFC_RAW sheet tab (not portal-live)' : 'Live' });
 }
@@ -112,7 +139,7 @@ export function recordDataRoute(id: string, detail: string) {
   update(id, { routeDetail: detail, routeCheckedAt: new Date().toISOString(), shadowDetail: null, shadowCheckedAt: null });
 }
 export function recordDataProblem(id: string, opts: { hasCache?: boolean; seed?: boolean; rowCount?: number | null; error?: unknown } = {}) {
-  sessionAttempt.add(id);
+  sessionAttempt.add(id); sessionProblems.add(id);
   const prev = getDataHealth().find((s) => s.id === id);
   const state: DataSourceState = opts.hasCache ? 'stale' : opts.seed ? 'seed' : 'failed';
   const detail = opts.error instanceof Error ? opts.error.message : typeof opts.error === 'string' ? opts.error : '';
@@ -136,10 +163,57 @@ export function overallDataHealth(all = getDataHealth()) {
     label: bad.some((s) => s.state === 'failed') ? 'Data problem' : bad.length ? 'Some data is not live' : optionalBad.length ? 'Live • optional data not live' : 'Connected & Live',
   } as const;
 }
-export function dataHealthWarning(ids?: string[]): string {
-  const all = getDataHealth().filter((s) => (!ids || ids.includes(s.id)) && s.state !== 'live' && !(s.id === 'tfc' && !s.lastAttemptAt) && (s.required || s.attemptedThisSession || ids));
+
+// ---- Sync presentation (2026-12-16) ----------------------------------
+// One derived classification for the banner, header chip and sidebar.
+// The state machine above is untouched: states, demotions, backoff,
+// payload status and entry balances keep their exact meaning. A sync
+// in flight is a status, not an alarm. Alarm = it failed, it is
+// seed/never live, it has hung, or the data is old with nothing
+// fetching. Print/export keep the true state (dataHealthWarning).
+export type SyncLevel = 'live' | 'syncing' | 'warning' | 'error';
+export interface SyncItem { source: DataSourceHealth; level: SyncLevel; hung: boolean; old: boolean; }
+function requiredOld(s: DataSourceHealth, now: number): boolean {
+  return s.required && !!s.lastSuccessAt && now - new Date(s.lastSuccessAt).getTime() > SYNC_OLD_MS;
+}
+export function syncPresentation(all = getDataHealth(), ids?: string[], now = Date.now()) {
+  const starts = [...syncCycles.values()];
+  const inFlight = starts.length > 0;
+  const hung = inFlight && now - Math.min(...starts) > SYNC_HUNG_MS;
+  const eligible = all.filter((s) => (!ids || ids.includes(s.id)) && !(s.id === 'tfc' && !s.lastAttemptAt) && (s.required || s.attemptedThisSession || !!ids));
+  const items: SyncItem[] = eligible.map((s) => {
+    const old = requiredOld(s, now);
+    // The dashboard cycle refreshes required sources only, so only a
+    // required source can be "merely syncing" because of it.
+    const cycling = s.required && inFlight;
+    let level: SyncLevel;
+    if (s.state === 'failed') level = 'error';
+    else if (s.state === 'seed') level = 'warning'; // seed / no first live, even in flight
+    else if (s.problemThisSession) level = 'warning'; // a failure stays loud through its retry
+    else if (s.state === 'stale' && s.lastSuccessAt && cycling) level = hung ? 'warning' : 'syncing';
+    else if (s.state === 'live' && old) level = cycling && !hung ? 'syncing' : 'warning';
+    else if (s.state === 'stale') level = 'warning'; // stale with nothing fetching
+    else level = 'live';
+    return { source: s, level, hung: hung && cycling && level === 'warning' && !s.problemThisSession && s.state !== 'seed' && s.state !== 'failed', old };
+  });
+  const state: SyncLevel = items.some((i) => i.level === 'error') ? 'error'
+    : items.some((i) => i.level === 'warning') ? 'warning'
+    : items.some((i) => i.level === 'syncing') ? 'syncing' : 'live';
+  return {
+    state, items,
+    alerts: items.filter((i) => i.level === 'warning' || i.level === 'error'),
+    // Never "Connected & Live" unless truly live.
+    label: state === 'error' ? 'Data problem' : state === 'warning' ? 'Some data is not live' : state === 'syncing' ? 'Syncing…' : 'Connected & Live',
+  } as const;
+}
+export function dataHealthWarning(ids?: string[], now = Date.now()): string {
+  // True state, plus one strengthening: a required source still
+  // labelled live but older than SYNC_OLD_MS (hidden tab / sleep)
+  // warns on paper too, in flight or not. Screen subtlety never
+  // reaches a print or export.
+  const all = getDataHealth().filter((s) => (!ids || ids.includes(s.id)) && (s.state !== 'live' || requiredOld(s, now)) && !(s.id === 'tfc' && !s.lastAttemptAt) && (s.required || s.attemptedThisSession || ids));
   if (!all.length) return '';
-  return `DATA WARNING — NOT FULLY LIVE: ${all.map((s) => `${s.label}: ${s.state.toUpperCase()}${s.lastSuccessAt ? `, last good ${new Date(s.lastSuccessAt).toLocaleString('en-GB')}` : ', no successful live load recorded'}`).join('; ')}`;
+  return `DATA WARNING — NOT FULLY LIVE: ${all.map((s) => `${s.label}: ${s.state === 'live' ? 'OLD' : s.state.toUpperCase()}${s.lastSuccessAt ? `, last good ${new Date(s.lastSuccessAt).toLocaleString('en-GB')}` : ', no successful live load recorded'}`).join('; ')}`;
 }
 export function hasCache(...keys: string[]): boolean {
   try { return keys.some((k) => !!localStorage.getItem(k)); } catch { return false; }

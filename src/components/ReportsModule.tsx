@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { withDataWarning } from '../lib/dataHealth';
+import { isCancelledVoucher } from '../lib/voucherStatus';
 import {
   INITIAL_MASTER_VOUCHERS,
   INITIAL_CASHBOOK_STATES,
@@ -293,16 +294,18 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   const handleOpenPAFByVoucherNo = (voucherNo: string) => {
     if (!voucherNo || voucherNo === '—' || !voucherNo.trim()) return;
     const clean = voucherNo.trim().toUpperCase();
-    const v =
-      vouchers.find((item) => item.voucherNo?.trim().toUpperCase() === clean) ||
+    const live = vouchers.find((item) => item.voucherNo?.trim().toUpperCase() === clean);
+    if (live && isCancelledVoucher(live)) { alert(`${live.voucherNo} is CANCELLED — Not Paid. No official PAF can be printed for it.`); return; }
+    const v = live ||
       INITIAL_MASTER_VOUCHERS.find((item) => item.voucherNo?.trim().toUpperCase() === clean);
     if (v) {
       setSelectedVoucherForPAF(v);
     } else {
       const num = parseInt(clean.replace(/\D/g, ''));
       if (!isNaN(num)) {
-        const bySr =
-          vouchers.find((item) => item.srNo === num) ||
+        const liveSr = vouchers.find((item) => item.srNo === num);
+        if (liveSr && isCancelledVoucher(liveSr)) { alert(`${liveSr.voucherNo || 'Sr.# ' + num} is CANCELLED — Not Paid. No official PAF can be printed for it.`); return; }
+        const bySr = liveSr ||
           INITIAL_MASTER_VOUCHERS.find((item) => item.srNo === num);
         if (bySr) setSelectedVoucherForPAF(bySr);
       }
@@ -532,6 +535,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   // Base Date & Bank Filter for General Vouchers (PAYEE, CHEQUE, AMOUNT)
   const filteredVouchers = useMemo(() => {
     return vouchers.filter((v) => {
+      if (isCancelledVoucher(v)) return false; // retained, not paid: no general report, tax, print or export
       if (!resolveKnownBankKey(v.bankAccount)) return false; // unknown: excluded + warned, never NS
       // Bank filter — FBR/PRA tabs use the multi-select bank set; other tabs
       // keep the single selectedBank.
@@ -3400,7 +3404,8 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
                 const sr = parseInt(voucherSrInput.trim());
                 if (isNaN(sr)) return;
                 const found = vouchers.find((v) => v.srNo === sr);
-                if (found) setSelectedVoucherForPAF(found);
+                if (found && isCancelledVoucher(found)) alert(`${found.voucherNo || 'Sr.# ' + sr} is CANCELLED — Not Paid. No official PAF can be printed for it.`);
+                else if (found) setSelectedVoucherForPAF(found);
                 else alert(`Voucher with Sr.# ${sr} not found.`);
               }}
               className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs cursor-pointer flex items-center gap-1.5"

@@ -12,6 +12,7 @@ import { AccountHead, OFFICIAL_SIGNATORIES } from '../types';
 import { INITIAL_ACCOUNTS } from '../data/initialData';
 import { format12HourDate, formatPakistaniDate, reportFaceLine } from './formatters';
 import { formatHeadToHtml } from '../components/AccountHeadTag';
+import { activeVouchers, isCancelledVoucher } from './voucherStatus';
 
 export interface CashBookStatementRow {
   id: string;
@@ -135,8 +136,9 @@ export function resolveKnownBankKey(accountStr?: string): BankAccountKey | null 
   };
   return map[s] || null;
 }
-export function unknownBankWarning(vouchers: {bankAccount?: string; voucherNo?: string; srNo?: number}[]): string {
-  const bad = vouchers.filter(v => v.bankAccount?.trim() && !resolveKnownBankKey(v.bankAccount));
+export function unknownBankWarning(vouchers: {bankAccount?: string; voucherNo?: string; srNo?: number; entryStatus?: string}[]): string {
+  // Active only: a CANCELLED row is in no bank report, so it warns nowhere.
+  const bad = vouchers.filter(v => !isCancelledVoucher(v) && v.bankAccount?.trim() && !resolveKnownBankKey(v.bankAccount));
   return bad.length ? `UNKNOWN BANK — ${bad.length} voucher(s) excluded from bank reports, never booked to NS: ${bad.map(v=>`${v.voucherNo||('Sr '+v.srNo)} (${v.bankAccount})`).join('; ')}` : '';
 }
 
@@ -515,8 +517,11 @@ export function buildRawCashBookItems(
     }
   }
 
-  // 2. Decompose active vouchers into cashbook components
-  for (const v of vouchers) {
+  // 2. Decompose active vouchers into cashbook components. CANCELLED
+  // (retained, not paid) vouchers produce no CashBook item at all —
+  // this is the one boundary under every CashBook statement, print,
+  // export, opening/period balance and Director opening.
+  for (const v of activeVouchers(vouchers)) {
     const key = resolveKnownBankKey(v.bankAccount);
     if (!key) continue; // unknown bank: excluded + warned, never NS
     const dateStr = v.chequeDate || v.billDate || '03-Jul-2026';
@@ -804,6 +809,9 @@ export function generateHeadExpenditureStatementData(
   searchQuery?: string,
   cashBookStates?: Record<BankAccountKey, CashBookAccountState>
 ): HeadExpenditureStatementData {
+  // CANCELLED spends nothing: rows, pre-period, totals AND the
+  // unmatched/double/unknown warnings below all see active only.
+  vouchers = activeVouchers(vouchers);
   const isGroupedAllHeads = selectedHead === 'ALL';
   const fromTs = fromDate ? parseDateToTimestamp(fromDate) : 0;
   const toTs = toDate ? parseDateToTimestamp(toDate) + 86400000 - 1 : Infinity;

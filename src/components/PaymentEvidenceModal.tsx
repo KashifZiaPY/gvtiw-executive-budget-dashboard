@@ -10,6 +10,7 @@ import {
   type EvidenceRecord,
   type EvidenceSlot,
 } from '../lib/paymentEvidence';
+import { isCancelledVoucher } from '../lib/voucherStatus';
 
 // =============================================================
 // PAYMENT EVIDENCE modal — one row per real cheque slot of the
@@ -40,6 +41,7 @@ export const PaymentEvidenceModal: React.FC<PaymentEvidenceModalProps> = ({ vouc
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  if (isCancelledVoucher(voucher)) return null; // not paid: no evidence door, even direct
   const state = records ? getVoucherEvidenceState(voucher, records) : null;
 
   const handleFile = async (slot: EvidenceSlot, chequeNo: string, file: File | undefined) => {

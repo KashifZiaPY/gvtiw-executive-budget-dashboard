@@ -2,6 +2,7 @@ import { useEffect, useReducer } from 'react';
 import type { MasterVoucher } from '../data/cashBookData';
 import { appsScriptPost } from './appsScriptApi';
 import { isRealCheque } from './exceptionsTieOut';
+import { isCancelledVoucher } from './voucherStatus';
 
 // =============================================================
 // PAYMENT EVIDENCE — signed cheque copies on Google Drive.
@@ -66,6 +67,7 @@ export function isRealChequeNo(value: string | undefined | null, bankAccount?: s
 
 /** The cheque slots a voucher actually has. AAA text, '0', blank and placeholders never count. */
 export function getEvidenceSlots(v: MasterVoucher): { slot: EvidenceSlot; chequeNo: string; amount: number }[] {
+  if (isCancelledVoucher(v)) return []; // not paid: no cheque, no evidence door (backend guards too)
   const out: { slot: EvidenceSlot; chequeNo: string; amount: number }[] = [];
   if (isRealChequeNo(v.chequeNoNet, v.bankAccount)) {
     out.push({ slot: 'NET', chequeNo: v.chequeNoNet.trim(), amount: Number(v.chequeAmountNet) || 0 });

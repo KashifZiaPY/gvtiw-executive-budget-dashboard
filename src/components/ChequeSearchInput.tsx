@@ -3,6 +3,7 @@ import { Search, X, CreditCard, Users, Check, ArrowRight } from 'lucide-react';
 import { MasterVoucher } from '../data/cashBookData';
 import { usePayeeList } from '../lib/payeeList';
 import { formatPKR } from '../lib/formatters';
+import { activeVouchers } from '../lib/voucherStatus';
 
 export interface ChequeSearchSuggestion {
   id: string;
@@ -66,8 +67,9 @@ export const ChequeSearchInput: React.FC<ChequeSearchInputProps> = ({
 
   // Filter relevant vouchers based on bank account if selected
   const bankScopedVouchers = useMemo(() => {
-    if (!selectedBank || selectedBank === 'ALL') return vouchers;
-    return vouchers.filter((v) => v.bankAccount.includes(selectedBank));
+    const live = activeVouchers(vouchers); // CANCELLED: no count, total or cheque suggestion
+    if (!selectedBank || selectedBank === 'ALL') return live;
+    return live.filter((v) => v.bankAccount.includes(selectedBank));
   }, [vouchers, selectedBank]);
 
   // Build comprehensive suggestions list from real vouchers and payee masters
