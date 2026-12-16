@@ -23,6 +23,7 @@ import {
 import { exportNsOwnWorkingExcel } from '../lib/excelExportEngine';
 import { dataHealthWarning, markDataSeed, recordDataProblem, recordDataSuccess } from '../lib/dataHealth';
 import { shadowNsOwn } from '../lib/privateShadow';
+import { adaptNsOwnGrid, invalidatePrivateMemo, peekPrivateMemo, readPrivateSource, SOURCE_ROUTE } from '../lib/privateTransport';
 import { DataHealthBanner } from './DataHealthPanel';
 import rawData from '../data/nsOwnReportData.json';
 
@@ -156,6 +157,7 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
   const [lastRefreshed, setLastRefreshed] = useState<string>('Not live — built-in fallback');
   const syncInFlightRef = useRef(false);
   const syncMountedRef = useRef(false);
+  const hasLiveRowsRef = useRef(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -211,11 +213,30 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
   }, []);
 
   // Live Sync from the Google Sheet GID: 1689777979
-  const fetchLiveSheetData = async () => {
+  const fetchLiveSheetData = async (manual = false) => {
     if (syncInFlightRef.current) return; // one sync at a time (auto or manual)
     syncInFlightRef.current = true;
     setIsRefreshing(true);
     try {
+      let parsedRows: string[][] = [];
+      let fromMemo = false;
+      let readAt = Date.now();
+      if (SOURCE_ROUTE['ns-own'] === 'private') {
+        // Build A: authenticated private read on open, as today; the
+        // manual Live Sync button is fresh, a remount inside the memo
+        // reuses the one read. The shadow-proven adapter hands the
+        // positional parser exactly the grid the public CSV produced.
+        const result = await readPrivateSource('ns-own', { fresh: manual === true });
+        if (!result.ok) {
+          // Discarded = locked mid-cycle: apply and record nothing.
+          if (!result.discarded && syncMountedRef.current) recordDataProblem('ns-own', { hasCache: hasLiveRowsRef.current, seed: !hasLiveRowsRef.current, error: 'NS & OWN sheet unavailable' });
+          return;
+        }
+        fromMemo = result.fromMemo;
+        readAt = result.readAt;
+        parsedRows = adaptNsOwnGrid(result.source) || [];
+        if (!parsedRows.length) invalidatePrivateMemo('ns-own');
+      } else {
       const csvUrl =
         'https://docs.google.com/spreadsheets/d/1CJ-IW14fyHSIvux07kxn6HVomfNstYtbkNLPAaXvexY/gviz/tq?tqx=out:csv&gid=1689777979';
       const res = await fetch(csvUrl);
@@ -223,7 +244,7 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
       const text = await res.text();
 
       // Simple CSV Parser handling quoted cells
-      const parsedRows: string[][] = [];
+      parsedRows = [];
       let currentRow: string[] = [];
       let currentField = '';
       let inQuotes = false;
@@ -263,17 +284,23 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
         }
       }
 
+      }
       if (!syncMountedRef.current) return; // screen closed mid-sync: apply nothing
       if (parsedRows.length > 10 && parsedRows.some((r) => r.length >= 10)) {
-        setRows(parsedRows); recordDataSuccess('ns-own', parsedRows.length);
-        setLastRefreshed(formatTimestamp(new Date()));
-        void shadowNsOwn(parsedRows);
+        hasLiveRowsRef.current = true;
+        setRows(parsedRows);
+        // A memo hit is not a new live load: health and the synced time
+        // keep the moment of the actual read. Shadow: public route only.
+        if (!fromMemo) recordDataSuccess('ns-own', parsedRows.length);
+        setLastRefreshed(formatTimestamp(new Date(readAt)));
+        if (SOURCE_ROUTE['ns-own'] === 'public') void shadowNsOwn(parsedRows);
       } else {
-        // Short/invalid response: keep the seed rows and the clear seed warning.
-        recordDataProblem('ns-own', { seed: true, error: 'Live sheet response was too short or invalid' });
+        // Short/invalid response: keep the rows on screen and the warning.
+        if (SOURCE_ROUTE['ns-own'] === 'private') invalidatePrivateMemo('ns-own');
+        recordDataProblem('ns-own', { hasCache: hasLiveRowsRef.current, seed: !hasLiveRowsRef.current, error: 'Live sheet response was too short or invalid' });
       }
     } catch (err) {
-      if (syncMountedRef.current) recordDataProblem('ns-own', { seed: true, error: err });
+      if (syncMountedRef.current) recordDataProblem('ns-own', { hasCache: hasLiveRowsRef.current, seed: !hasLiveRowsRef.current, error: err });
     } finally {
       syncInFlightRef.current = false;
       if (syncMountedRef.current) setIsRefreshing(false);
@@ -287,7 +314,10 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
   // the manual Live Sync button remains for a later refresh.
   useEffect(() => {
     syncMountedRef.current = true;
-    markDataSeed('ns-own', (rawData as string[][]).length);
+    // Seed rows are on screen until a read lands — unless this session's
+    // memo already holds the live grid, which the fetch below applies
+    // at once without claiming a new load.
+    if (!peekPrivateMemo('ns-own')) markDataSeed('ns-own', (rawData as string[][]).length);
     void fetchLiveSheetData();
     return () => { syncMountedRef.current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1522,7 +1552,7 @@ export const NsOwnWorkingReportView: React.FC<NsOwnReportProps> = ({
           {/* Live Sync Button */}
           <button
             type="button"
-            onClick={fetchLiveSheetData}
+            onClick={() => void fetchLiveSheetData(true)}
             disabled={isRefreshing}
             className={`h-9 px-3.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
               darkMode

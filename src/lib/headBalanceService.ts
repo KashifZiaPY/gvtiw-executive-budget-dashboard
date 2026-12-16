@@ -23,6 +23,7 @@ import {
 import { INITIAL_ACCOUNTS } from '../data/initialData';
 import { hasCache, recordDataProblem, recordDataSuccess } from './dataHealth';
 import { stashHeadsSnapshot } from './privateShadow';
+import { adaptHeadBudgetGrid, invalidatePrivateMemo, readPrivateSource, SOURCE_ROUTE, type PrivateReadOptions } from './privateTransport';
 
 export interface HeadBudgetRow {
   sheetRow: number;
@@ -276,37 +277,55 @@ function parseNum(val: any): number {
 /**
  * Live fetch NS or AAA head rows from Google Sheet
  */
-export async function fetchLiveHeadBudgets(gid: string): Promise<HeadBudgetRow[]> {
-  const gvizUrl = 'https://docs.google.com/spreadsheets/d/' + SPREADSHEET_ID + '/gviz/tq?tqx=out:csv&gid=' + gid + '&_t=' + Date.now();
-  const exportUrl = 'https://docs.google.com/spreadsheets/d/' + SPREADSHEET_ID + '/export?format=csv&gid=' + gid + '&_t=' + Date.now();
-
-  let csvText = '';
+export async function fetchLiveHeadBudgets(gid: string, options: PrivateReadOptions = {}): Promise<HeadBudgetRow[]> {
+  const sourceId = gid === AAA_SHEET_GID ? 'aaa-heads' as const : 'ns-heads' as const;
+  let rows: string[][] | null = null;
   let shadowRoute: 'gviz' | 'export' = 'gviz';
-  try {
-    const res = await fetch(gvizUrl);
-    if (res.ok) {
-      csvText = await res.text();
+  let fromMemo = false;
+  if (SOURCE_ROUTE[sourceId] === 'private') {
+    // Build A: authenticated private read; the shadow-proven adapter
+    // hands the parser below exactly the rows the public CSV produced.
+    const result = await readPrivateSource(sourceId, options);
+    if (!result.ok) {
+      // Discarded = locked mid-cycle: apply and record nothing.
+      if (!result.discarded) recordDataProblem(sourceId, { hasCache: hasCache(gid === AAA_SHEET_GID ? STORAGE_KEY_AAA_HEADS : STORAGE_KEY_NS_HEADS), seed: true, error: 'Head budget sheet unavailable' });
+      return gid === AAA_SHEET_GID ? getAaaHeadBudgetRows() : getNsHeadBudgetRows();
     }
-  } catch {}
+    fromMemo = result.fromMemo;
+    rows = adaptHeadBudgetGrid(result.source);
+    if (!rows) invalidatePrivateMemo(sourceId);
+  } else {
+    const gvizUrl = 'https://docs.google.com/spreadsheets/d/' + SPREADSHEET_ID + '/gviz/tq?tqx=out:csv&gid=' + gid + '&_t=' + Date.now();
+    const exportUrl = 'https://docs.google.com/spreadsheets/d/' + SPREADSHEET_ID + '/export?format=csv&gid=' + gid + '&_t=' + Date.now();
 
-  if (!csvText) {
-    shadowRoute = 'export';
+    let csvText = '';
     try {
-      const res = await fetch(exportUrl);
+      const res = await fetch(gvizUrl);
       if (res.ok) {
         csvText = await res.text();
       }
     } catch {}
+
+    if (!csvText) {
+      shadowRoute = 'export';
+      try {
+        const res = await fetch(exportUrl);
+        if (res.ok) {
+          csvText = await res.text();
+        }
+      } catch {}
+    }
+
+    if (!csvText) {
+      recordDataProblem(sourceId, { hasCache: hasCache(gid === AAA_SHEET_GID ? STORAGE_KEY_AAA_HEADS : STORAGE_KEY_NS_HEADS), seed: true, error: 'Head budget sheet unavailable' });
+      return gid === AAA_SHEET_GID ? getAaaHeadBudgetRows() : getNsHeadBudgetRows();
+    }
+    rows = parseCsvRows(csvText);
   }
 
-  if (!csvText) {
-    recordDataProblem(gid === AAA_SHEET_GID ? 'aaa-heads' : 'ns-heads', { hasCache: hasCache(gid === AAA_SHEET_GID ? STORAGE_KEY_AAA_HEADS : STORAGE_KEY_NS_HEADS), seed: true, error: 'Head budget sheet unavailable' });
-    return gid === AAA_SHEET_GID ? getAaaHeadBudgetRows() : getNsHeadBudgetRows();
-  }
-
-  const rows = parseCsvRows(csvText);
   if (!rows || rows.length < 6) {
-    recordDataProblem(gid === AAA_SHEET_GID ? 'aaa-heads' : 'ns-heads', { hasCache: hasCache(gid === AAA_SHEET_GID ? STORAGE_KEY_AAA_HEADS : STORAGE_KEY_NS_HEADS), seed: true, error: 'Empty head budget response' });
+    if (SOURCE_ROUTE[sourceId] === 'private') invalidatePrivateMemo(sourceId);
+    recordDataProblem(sourceId, { hasCache: hasCache(gid === AAA_SHEET_GID ? STORAGE_KEY_AAA_HEADS : STORAGE_KEY_NS_HEADS), seed: true, error: 'Empty head budget response' });
     return gid === AAA_SHEET_GID ? getAaaHeadBudgetRows() : getNsHeadBudgetRows();
   }
 
@@ -344,30 +363,31 @@ export async function fetchLiveHeadBudgets(gid: string): Promise<HeadBudgetRow[]
         localStorage.setItem(STORAGE_KEY_AAA_HEADS, JSON.stringify(resultRows));
       } catch {}
     }
-    recordDataSuccess(gid === AAA_SHEET_GID ? 'aaa-heads' : 'ns-heads', resultRows.length);
-    // Shadow proof only (public stays displayed): stash the parsed rows this
-    // fetch actually consumed, plus which route answered.
-    stashHeadsSnapshot(gid === AAA_SHEET_GID ? 'aaa-heads' : 'ns-heads', rows, shadowRoute);
+    // A memo hit is not a new live load: Data Health keeps the time of
+    // the actual read. The shadow runs only on the public route.
+    if (!fromMemo) recordDataSuccess(sourceId, resultRows.length);
+    if (SOURCE_ROUTE[sourceId] === 'public') stashHeadsSnapshot(sourceId, rows, shadowRoute);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('gvtiw_head_budgets_updated', { detail: { gid } }));
     }
     return resultRows;
   }
 
+  if (SOURCE_ROUTE[sourceId] === 'private') invalidatePrivateMemo(sourceId);
   return gid === AAA_SHEET_GID ? getAaaHeadBudgetRows() : getNsHeadBudgetRows();
 }
 
 /**
  * Concurrently syncs both NS and AAA head balances live from Google Sheets
  */
-export async function syncLiveNsAndAaaHeadBudgets(): Promise<{
+export async function syncLiveNsAndAaaHeadBudgets(options: PrivateReadOptions = {}): Promise<{
   ns: HeadBudgetRow[];
   aaa: HeadBudgetRow[];
 }> {
   try {
     const [ns, aaa] = await Promise.all([
-      fetchLiveHeadBudgets(NS_SHEET_GID),
-      fetchLiveHeadBudgets(AAA_SHEET_GID),
+      fetchLiveHeadBudgets(NS_SHEET_GID, options),
+      fetchLiveHeadBudgets(AAA_SHEET_GID, options),
     ]);
     return { ns, aaa };
   } catch (err) {

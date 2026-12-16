@@ -25,12 +25,13 @@ import { PinLockScreen } from './components/PinLockScreen';
 import { AnimatedSplashLogos } from './components/AnimatedSplashLogos';
 import { INITIAL_MASTER_VOUCHERS } from './data/cashBookData';
 import { AlertTriangle, Calculator, Landmark } from 'lucide-react';
-import { fetchDashboardPayload } from './lib/apiEngine';
+import { fetchDashboardPayload, getLastGoodDashboardPayload } from './lib/apiEngine';
+import { resetPrivateTransport } from './lib/privateTransport';
 import { clearSensitiveCachesOnLock, purgeStoredAppsScriptEndpoint } from './lib/appsScriptApi';
 import { resetPayeeListCache } from './lib/payeeList';
 import { resetPaymentEvidenceCache } from './lib/paymentEvidence';
 import { DataHealthBanner } from './components/DataHealthPanel';
-import { overallDataHealth } from './lib/dataHealth';
+import { overallDataHealth, resetDataHealthSession } from './lib/dataHealth';
 import { resetHeadBudgetMemory } from './lib/headBalanceService';
 
 export type ActiveModuleTab = 'DASHBOARD' | 'CASHBOOK' | 'VOUCHERS' | 'REPORTS' | 'ADMIN';
@@ -163,7 +164,9 @@ export default function App() {
   // Selected Category Filter
   const [selectedCategory, setSelectedCategory] = useState<CategoryType | 'ALL'>('ALL');
 
-  // Auto Sync Interval (in seconds, 20s default)
+  // Auto Sync Interval (in seconds, 20s default). The public core keeps
+  // this poll in Build A; private sources carry their own 3-minute memo
+  // (privateTransport), so no private read can run every 20 seconds.
   const [autoSyncInterval, setAutoSyncInterval] = useState<number>(20);
 
   // Print Modal
@@ -246,6 +249,8 @@ export default function App() {
     resetPayeeListCache();
     resetPaymentEvidenceCache();
     resetHeadBudgetMemory();
+    resetPrivateTransport();
+    resetDataHealthSession();
     setData(null);
     setError(null);
     setLoading(true);
@@ -262,7 +267,10 @@ export default function App() {
     const sequence = ++pollRef.current.sequence; pollRef.current.inFlight = true;
     if (!isSilent) setIsRefreshing(true);
     try {
-      const json = await fetchDashboardPayload();
+      // First load, Sync Now and retry are fresh (memo, cooldown and
+      // backend cache bypassed, backoff already bypassed above); the
+      // silent poll is routine and reuses the private memo.
+      const json = await fetchDashboardPayload({ fresh: !isSilent });
       if (sequence !== pollRef.current.sequence) return;
       setData(json);
       setError(null);
@@ -279,6 +287,12 @@ export default function App() {
   // Initial Load (front-door gate: no data loads until the session is unlocked)
   useEffect(() => {
     if (!isUnlocked) return;
+    // Returning browser: last-good data on screen at once, labelled
+    // refreshing below, then replaced by this session's first cycle.
+    // New browser: no last-good, so the loading splash stays and no
+    // seed figures are presented as data.
+    const lastGood = getLastGoodDashboardPayload();
+    if (lastGood) setData((prev) => prev || lastGood);
     fetchDashboardData(false);
   }, [fetchDashboardData, isUnlocked]);
 
@@ -492,6 +506,11 @@ export default function App() {
       {/* MAIN ACTIVE MODULE CANVAS                                      */}
       {/* ------------------------------------------------------------- */}
       <DataHealthBanner />
+      {loading && (
+        <div role="status" className="mx-4 mt-3 rounded-xl border-2 border-emerald-600 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-950">
+          Last good data — refreshing…{data.lastSyncedAt ? ` Last good sync: ${new Date(data.lastSyncedAt).toLocaleString('en-GB')}.` : ''} Figures update when this session's first sync lands.
+        </div>
+      )}
       <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-8 py-5 space-y-6">
         {activeModule === 'DASHBOARD' && (
           <>

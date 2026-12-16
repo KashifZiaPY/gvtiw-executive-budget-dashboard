@@ -9,6 +9,14 @@ export interface DataSourceHealth {
   // Counts/classes only, never figures. The health key keeps its
   // gvtiw_live_ prefix, so Lock still clears it with the other caches.
   shadowDetail: string | null; shadowCheckedAt: string | null;
+  // Switched (private) sources show route + measured cycle time instead
+  // of a shadow verdict. Counts and times only, never figures.
+  routeDetail: string | null; routeCheckedAt: string | null;
+  // This page session only, recomputed on every read: persisted health
+  // from a previous session must not claim live before this session's
+  // first success, and an optional source nobody opened yet must not
+  // raise a banner for a stale state from yesterday.
+  attemptedThisSession: boolean;
 }
 const DEFS = [
   ['dashboard', 'Dashboard summary', true], ['head-openings', 'Head openings', true],
@@ -22,6 +30,12 @@ const DEFS = [
 const KEY = 'gvtiw_live_data_health_v1';
 export const DATA_HEALTH_EVENT = 'gvtiw_data_health_updated';
 type Saved = Record<string, Partial<DataSourceHealth>>;
+const sessionSuccess = new Set<string>();
+const sessionAttempt = new Set<string>();
+/** Lock is a session boundary here too: the next login starts with no
+ *  success or attempt claimed from the previous one, so an optional
+ *  source nobody opened yet cannot raise a banner. */
+export function resetDataHealthSession(): void { sessionSuccess.clear(); sessionAttempt.clear(); }
 function saved(): Saved { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { return {}; } }
 function persist(all: DataSourceHealth[]) {
   try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(all.map((s) => [s.id, s])))); } catch {}
@@ -33,8 +47,13 @@ export function getDataHealth(): DataSourceHealth[] {
     const source = {
       id, label, required, state: 'seed', lastSuccessAt: null, lastAttemptAt: null,
       rowCount: null, message: required ? 'Not checked yet' : 'Not opened yet',
-      shadowDetail: null, shadowCheckedAt: null, ...old[id],
+      shadowDetail: null, shadowCheckedAt: null, routeDetail: null, routeCheckedAt: null, ...old[id],
     } as DataSourceHealth;
+    source.attemptedThisSession = sessionAttempt.has(id);
+    if (source.state === 'live' && !sessionSuccess.has(id)) {
+      source.state = 'stale';
+      source.message = 'Last good data — not refreshed yet this session';
+    }
     source.label = label;
     // TFC is the BOP_TFC_RAW sheet tab, never portal-live; an unattempted
     // load is not seed data in use, and a good load is LOADED, not live.
@@ -47,6 +66,7 @@ function update(id: string, patch: Partial<DataSourceHealth>) {
   const all = getDataHealth().map((s) => s.id === id ? { ...s, ...patch } : s); persist(all);
 }
 export function recordDataSuccess(id: string, rowCount: number | null = null) {
+  sessionSuccess.add(id); sessionAttempt.add(id);
   const now = new Date().toISOString();
   update(id, { state: 'live', lastSuccessAt: now, lastAttemptAt: now, rowCount, message: id === 'tfc' ? 'Loaded from BOP_TFC_RAW sheet tab (not portal-live)' : 'Live' });
 }
@@ -56,7 +76,14 @@ export function recordDataDetail(id: string, detail: string) {
   // later sync success or problem cannot erase the check.
   update(id, { shadowDetail: detail, shadowCheckedAt: new Date().toISOString() });
 }
+export function recordDataRoute(id: string, detail: string) {
+  // Route field only, like the shadow field: state/message/warnings are
+  // the caller's success/problem record. A switched source's shadow is
+  // retired, so its old verdict never sits beside the live route.
+  update(id, { routeDetail: detail, routeCheckedAt: new Date().toISOString(), shadowDetail: null, shadowCheckedAt: null });
+}
 export function recordDataProblem(id: string, opts: { hasCache?: boolean; seed?: boolean; rowCount?: number | null; error?: unknown } = {}) {
+  sessionAttempt.add(id);
   const prev = getDataHealth().find((s) => s.id === id);
   const state: DataSourceState = opts.hasCache ? 'stale' : opts.seed ? 'seed' : 'failed';
   const detail = opts.error instanceof Error ? opts.error.message : typeof opts.error === 'string' ? opts.error : '';
@@ -71,7 +98,7 @@ export function markDataSeed(id: string, rowCount: number | null = null, message
 }
 export function overallDataHealth(all = getDataHealth()) {
   const required = all.filter((s) => s.required), bad = required.filter((s) => s.state !== 'live');
-  const optionalBad = all.filter((s) => !s.required && s.state !== 'live' && s.lastAttemptAt);
+  const optionalBad = all.filter((s) => !s.required && s.state !== 'live' && s.attemptedThisSession);
   const successTimes = required.map((s) => s.lastSuccessAt).filter(Boolean) as string[];
   return {
     state: bad.some((s) => s.state === 'failed') ? 'failed' : bad.length ? 'stale' : 'live',
@@ -81,7 +108,7 @@ export function overallDataHealth(all = getDataHealth()) {
   } as const;
 }
 export function dataHealthWarning(ids?: string[]): string {
-  const all = getDataHealth().filter((s) => (!ids || ids.includes(s.id)) && s.state !== 'live' && !(s.id === 'tfc' && !s.lastAttemptAt) && (s.required || s.lastAttemptAt || ids));
+  const all = getDataHealth().filter((s) => (!ids || ids.includes(s.id)) && s.state !== 'live' && !(s.id === 'tfc' && !s.lastAttemptAt) && (s.required || s.attemptedThisSession || ids));
   if (!all.length) return '';
   return `DATA WARNING — NOT FULLY LIVE: ${all.map((s) => `${s.label}: ${s.state.toUpperCase()}${s.lastSuccessAt ? `, last good ${new Date(s.lastSuccessAt).toLocaleString('en-GB')}` : ', no successful live load recorded'}`).join('; ')}`;
 }

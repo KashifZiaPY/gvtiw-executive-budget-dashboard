@@ -26,6 +26,7 @@ import { syncLiveNsAndAaaHeadBudgets, getAaaHeadBudgetRows, isAaaBankAccount } f
 import { INITIAL_MASTER_VOUCHERS, MasterVoucher } from '../data/cashBookData';
 import { getDataHealth, hasCache, overallDataHealth, recordDataProblem, recordDataSuccess } from './dataHealth';
 import { stashCoreSnapshot, stashHeadsSnapshot } from './privateShadow';
+import { adaptHeadOpeningsRows, invalidatePrivateMemo, newPrivateCycleId, readPrivateSource, SOURCE_ROUTE, type PrivateReadOptions } from './privateTransport';
 
 const GOOGLE_SHEET_CSV_URL =
   'https://docs.google.com/spreadsheets/d/1wU3zS6BSrCJuFqio8Az7sKkCcwuTOSeJ8GRW7FhCRls/export?format=csv&gid=240736415';
@@ -51,10 +52,28 @@ function calculateHash(acc: { opening: number; reappr: number; receipts: number;
 // Reads rows 3 through 44, columns B (Head Code) and D (Opening as on 01-07-2026)
 // -------------------------------------------------------------
 
-export async function fetchLiveHeadWiseOpeningBalances(): Promise<Record<string, number>> {
+export async function fetchLiveHeadWiseOpeningBalances(options: PrivateReadOptions = {}): Promise<Record<string, number>> {
   const url = `https://docs.google.com/spreadsheets/d/${NS_CASHBOOK_SPREADSHEET_ID}/gviz/tq?tqx=out:json&sheet=Account%20Heads&range=B3:D44&headers=0&_t=${Date.now()}`;
   const liveMap: Record<string, number> = {};
+  let rows: any = null;
+  let fromMemo = false;
 
+  if (SOURCE_ROUTE['head-openings'] === 'private') {
+    // Build A: authenticated private read; the shadow-proven adapter
+    // hands the parser below exactly the rows public gviz produced.
+    const result = await readPrivateSource('head-openings', options);
+    if (!result.ok) {
+      // Discarded = locked mid-cycle: apply and record nothing.
+      if (!result.discarded) recordDataProblem('head-openings', { hasCache: hasCache(STORAGE_KEY_LIVE_HEAD_OPENINGS), seed: true, error: 'Account Heads unavailable' });
+      return liveMap;
+    }
+    fromMemo = result.fromMemo;
+    rows = adaptHeadOpeningsRows(result.source);
+    if (!Array.isArray(rows) || rows.length === 0) {
+      invalidatePrivateMemo('head-openings');
+      recordDataProblem('head-openings', { hasCache: hasCache(STORAGE_KEY_LIVE_HEAD_OPENINGS), seed: true, error: 'Account Heads unavailable' }); return liveMap;
+    }
+  } else {
   try {
     let res: Response | null = null;
     try {
@@ -81,54 +100,58 @@ export async function fetchLiveHeadWiseOpeningBalances(): Promise<Record<string,
     }
 
     const parsed = JSON.parse(match[1]);
-    const rows = parsed?.table?.rows;
+    rows = parsed?.table?.rows;
     if (!Array.isArray(rows) || rows.length === 0) {
       console.warn('No rows found in Account Heads tab response.');
       recordDataProblem('head-openings', { hasCache: hasCache(STORAGE_KEY_LIVE_HEAD_OPENINGS), seed: true, error: 'Account Heads unavailable' }); return liveMap;
     }
 
-    const parseNum = (val: any): number => {
-      if (val === null || val === undefined) return 0;
-      if (typeof val === 'number') return isNaN(val) ? 0 : val;
-      const s = String(val).replace(/,/g, '').trim();
-      if (s === '-' || s === '') return 0;
-      if (s.startsWith('(') && s.endsWith(')')) {
-        const n = parseFloat(s.slice(1, -1));
-        return isNaN(n) ? 0 : -n;
-      }
-      const n = parseFloat(s);
-      return isNaN(n) ? 0 : n;
-    };
-
-    for (const r of rows) {
-      const c = r?.c || [];
-      if (c.length === 0) continue;
-
-      let code = '';
-      let openingVal: any = null;
-
-      // In range B3:D44: Column B is index 0, Column D is index 2
-      // In full-sheet fallback: Column B is index 1, Column D is index 3
-      if (c[0]?.v && String(c[0].v).trim().startsWith('A')) {
-        code = String(c[0].v).trim();
-        openingVal = c[2]?.v !== undefined ? c[2].v : c[2]?.f;
-      } else if (c[1]?.v && String(c[1].v).trim().startsWith('A')) {
-        code = String(c[1].v).trim();
-        openingVal = c[3]?.v !== undefined ? c[3].v : c[3]?.f;
-      }
-
-      if (code) {
-        liveMap[code] = parseNum(openingVal);
-      }
-    }
-    // Shadow proof only (public stays displayed): stash the gviz rows this
-    // fetch actually consumed, only when they produced the live map.
-    if (Object.keys(liveMap).length) stashHeadsSnapshot('head-openings', rows, 'gviz');
   } catch (err) {
     console.warn('Error fetching live head-wise opening balances from Account Heads tab:', err);
+    recordDataProblem('head-openings', { hasCache: hasCache(STORAGE_KEY_LIVE_HEAD_OPENINGS), seed: true, error: 'Account Heads unavailable' }); return liveMap;
+  }
   }
 
-  if (Object.keys(liveMap).length) recordDataSuccess('head-openings', Object.keys(liveMap).length); else recordDataProblem('head-openings', { hasCache: hasCache(STORAGE_KEY_LIVE_HEAD_OPENINGS), seed: true, error: 'Account Heads unavailable' }); return liveMap;
+  const parseNum = (val: any): number => {
+    if (val === null || val === undefined) return 0;
+    if (typeof val === 'number') return isNaN(val) ? 0 : val;
+    const s = String(val).replace(/,/g, '').trim();
+    if (s === '-' || s === '') return 0;
+    if (s.startsWith('(') && s.endsWith(')')) {
+      const n = parseFloat(s.slice(1, -1));
+      return isNaN(n) ? 0 : -n;
+    }
+    const n = parseFloat(s);
+    return isNaN(n) ? 0 : n;
+  };
+
+  for (const r of rows) {
+    const c = r?.c || [];
+    if (c.length === 0) continue;
+
+    let code = '';
+    let openingVal: any = null;
+
+    // In range B3:D44: Column B is index 0, Column D is index 2
+    // In full-sheet fallback: Column B is index 1, Column D is index 3
+    if (c[0]?.v && String(c[0].v).trim().startsWith('A')) {
+      code = String(c[0].v).trim();
+      openingVal = c[2]?.v !== undefined ? c[2].v : c[2]?.f;
+    } else if (c[1]?.v && String(c[1].v).trim().startsWith('A')) {
+      code = String(c[1].v).trim();
+      openingVal = c[3]?.v !== undefined ? c[3].v : c[3]?.f;
+    }
+
+    if (code) {
+      liveMap[code] = parseNum(openingVal);
+    }
+  }
+  // The shadow runs only on the public route; a memo hit is not a new
+  // live load, so Data Health keeps the time of the actual read.
+  if (SOURCE_ROUTE['head-openings'] === 'public' && Object.keys(liveMap).length) stashHeadsSnapshot('head-openings', rows, 'gviz');
+  if (Object.keys(liveMap).length) { if (!fromMemo) recordDataSuccess('head-openings', Object.keys(liveMap).length); }
+  else { if (SOURCE_ROUTE['head-openings'] === 'private') invalidatePrivateMemo('head-openings'); recordDataProblem('head-openings', { hasCache: hasCache(STORAGE_KEY_LIVE_HEAD_OPENINGS), seed: true, error: 'Account Heads unavailable' }); }
+  return liveMap;
 }
 
 export function applyLiveOpeningBalancesToAccounts(
@@ -732,7 +755,93 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[]): Promis
 // UNIVERSAL API CALLS (With Seamless Client-Side Ledger)
 // -------------------------------------------------------------
 
-export async function fetchDashboardPayload(): Promise<DashboardResponse> {
+// Apply a live head-openings map and store it exactly as the dashboard
+// cycle always has. One home for the cycle, the CashBook fetch and the
+// post-save refresh, so the three can never drift apart.
+function storeLiveHeadOpenings(accounts: AccountHead[], headOpeningMap: Record<string, number>): void {
+  applyLiveOpeningBalancesToAccounts(accounts, headOpeningMap);
+  saveAccountsStore(accounts);
+  try {
+    localStorage.setItem(STORAGE_KEY_LIVE_HEAD_OPENINGS, JSON.stringify(headOpeningMap));
+    localStorage.setItem('gvtiw_live_accounts_v3', JSON.stringify(accounts));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('gvtiw_accounts_updated'));
+    }
+  } catch {}
+}
+
+/**
+ * Build A post-save refresh, switched heads only. Called un-awaited
+ * after a confirmed voucher/bank-charge save, amend or delete, so the
+ * success message is never blocked on a slow read: one background
+ * fresh heads read (openings + NS/AAA budgets in the one group POST,
+ * because their formulas move with vouchers). A failed read records
+ * the loud Data Health problem inside the fetches and touches nothing
+ * else — the confirmed save and its optimistic local voucher are never
+ * erased, and there is no retry loop (the next poll or Sync Now
+ * recovers). Dashboard/vouchers/CashBooks stay on the 20-second public
+ * cycle until Build B gives them their own fresh core read.
+ */
+export async function refreshSwitchedHeadsAfterSave(): Promise<void> {
+  const options = { fresh: true, cycleId: newPrivateCycleId() };
+  try {
+    const [headOpeningMap] = await Promise.all([
+      fetchLiveHeadWiseOpeningBalances(options),
+      syncLiveNsAndAaaHeadBudgets(options),
+    ]);
+    if (headOpeningMap && Object.keys(headOpeningMap).length > 0) {
+      storeLiveHeadOpenings(getAccountsStore(), headOpeningMap);
+    }
+  } catch (err) {
+    console.warn('Post-save private heads refresh:', err);
+  }
+}
+
+/**
+ * Returning-browser first load: the last-good dashboard, built
+ * synchronously from the caches the last successful cycle stored, so
+ * the app renders instantly under a refreshing label instead of a
+ * splash. Null on a new browser (no stored accounts, or no successful
+ * dashboard load ever recorded), where the honest loading splash stays
+ * and no seed figures are presented as data. Health itself is demoted
+ * to stale until this session's first success (dataHealth), so this
+ * payload can never claim to be live.
+ */
+export function getLastGoodDashboardPayload(): DashboardResponse | null {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY_ACCOUNTS);
+    if (!saved) return null;
+    const parsed = JSON.parse(saved);
+    if (!Array.isArray(parsed)
+      || parsed.filter((a: any) => a && a.code && VALID_ACCOUNT_CODES.has(a.code)).length !== INITIAL_ACCOUNTS.length) return null;
+    if (!getDataHealth().find((x) => x.id === 'dashboard')?.lastSuccessAt) return null;
+  } catch { return null; }
+  const accounts = getAccountsStore();
+  const { categories, grandTotal, aaaMemo } = computeAggregations(accounts);
+  return {
+    instituteName: INSTITUTE_NAME,
+    reportTitle: REPORT_TITLE,
+    financialYear: FINANCIAL_YEAR,
+    developerWatermark: DEV_WATERMARK,
+    version: SCRIPT_VERSION,
+    systemStatus: 'Some Data Not Live',
+    autoSyncMinutes: 1,
+    lastSyncedAt: overallDataHealth().lastSuccessAt || getDataHealth().find((x) => x.id === 'dashboard')?.lastSuccessAt || '',
+    latestFinancialActivityTs: localStorage.getItem(STORAGE_KEY_LATEST_ACTIVITY_TS) || '30-Aug-2026 11:31 am',
+    latestChangedCode: localStorage.getItem(STORAGE_KEY_SPOTLIGHT) || 'A03201',
+    sourceSheetUrl: SOURCE_SHEET_URL,
+    webAppUrl: WEB_APP_URL,
+    syncSource: 'Institutional Baseline',
+    accounts,
+    categories,
+    grandTotal,
+    aaaMemo,
+    recentAudits: getAuditsStore().slice(0, 15),
+    recentVouchers: getVouchersStore().slice(0, 20),
+  };
+}
+
+export async function fetchDashboardPayload(options: { fresh?: boolean } = {}): Promise<DashboardResponse> {
   // 1. Try server endpoint first
   try {
     const res = await fetch('/api/dashboard');
@@ -763,16 +872,20 @@ export async function fetchDashboardPayload(): Promise<DashboardResponse> {
     aaaWater.lastActivity = '2026-09-09T16:35:00.000Z';
   }
 
-  // PART 2 & PART 1: Concurrently fetch live head-wise opening balances and bank cashbook data
+  // PART 2 & PART 1: Concurrently fetch live head-wise opening balances and bank cashbook data.
+  // The private heads group runs in parallel with the public core; a fresh
+  // cycle (first load, Sync Now) shares one cycle id, so every caller in
+  // it — openings is asked for twice — uses the one fresh group read.
+  const privateOptions: PrivateReadOptions = options.fresh ? { fresh: true, cycleId: newPrivateCycleId() } : {};
   let headOpeningMap: Record<string, number> = {};
   try {
     const [liveHeadOpenings] = await Promise.all([
-      fetchLiveHeadWiseOpeningBalances(),
-      fetchLiveCashBookFromGoogleSheet().catch((err) => {
+      fetchLiveHeadWiseOpeningBalances(privateOptions),
+      fetchLiveCashBookFromGoogleSheet(privateOptions).catch((err) => {
         console.warn('Live voucher & cashbook sheet sync in fetchDashboardPayload:', err);
         return null;
       }),
-      syncLiveNsAndAaaHeadBudgets().catch((err) => {
+      syncLiveNsAndAaaHeadBudgets(privateOptions).catch((err) => {
         console.warn('Live NS and AAA head budget sync in fetchDashboardPayload:', err);
         return null;
       }),
@@ -784,15 +897,7 @@ export async function fetchDashboardPayload(): Promise<DashboardResponse> {
 
   // Apply live head-wise opening balances to accounts and storage
   if (headOpeningMap && Object.keys(headOpeningMap).length > 0) {
-    applyLiveOpeningBalancesToAccounts(accounts, headOpeningMap);
-    saveAccountsStore(accounts);
-    try {
-      localStorage.setItem(STORAGE_KEY_LIVE_HEAD_OPENINGS, JSON.stringify(headOpeningMap));
-      localStorage.setItem('gvtiw_live_accounts_v3', JSON.stringify(accounts));
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('gvtiw_accounts_updated'));
-      }
-    } catch {}
+    storeLiveHeadOpenings(accounts, headOpeningMap);
   }
 
   // Live Sheet Sync
@@ -1411,7 +1516,7 @@ export const STORAGE_KEY_LIVE_CASHBOOKS = 'gvtiw_live_cashbook_states_v3';
 export const STORAGE_KEY_LIVE_VOUCHERS = 'gvtiw_live_vouchers_v3';
 export const STORAGE_KEY_LIVE_SYNC_TS = 'gvtiw_live_cashbook_sync_ts_v3';
 
-export async function fetchLiveCashBookFromGoogleSheet(): Promise<{
+export async function fetchLiveCashBookFromGoogleSheet(privateOptions: PrivateReadOptions = {}): Promise<{
   success: boolean;
   cashBookStates: Record<BankAccountKey, CashBookAccountState>;
   vouchers: MasterVoucher[];
@@ -1596,18 +1701,9 @@ export async function fetchLiveCashBookFromGoogleSheet(): Promise<{
 
     // PART 2: Sync head-wise opening balances from "Account Heads" tab as well
     try {
-      const liveHeadOpenings = await fetchLiveHeadWiseOpeningBalances();
+      const liveHeadOpenings = await fetchLiveHeadWiseOpeningBalances(privateOptions);
       if (liveHeadOpenings && Object.keys(liveHeadOpenings).length > 0) {
-        const accounts = getAccountsStore();
-        applyLiveOpeningBalancesToAccounts(accounts, liveHeadOpenings);
-        saveAccountsStore(accounts);
-        try {
-          localStorage.setItem(STORAGE_KEY_LIVE_HEAD_OPENINGS, JSON.stringify(liveHeadOpenings));
-          localStorage.setItem('gvtiw_live_accounts_v3', JSON.stringify(accounts));
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new Event('gvtiw_accounts_updated'));
-          }
-        } catch {}
+        storeLiveHeadOpenings(getAccountsStore(), liveHeadOpenings);
       }
     } catch (err) {
       console.warn('Error syncing live head-wise opening balances in fetchLiveCashBookFromGoogleSheet:', err);
