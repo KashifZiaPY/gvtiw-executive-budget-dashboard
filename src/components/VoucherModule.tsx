@@ -7,7 +7,7 @@ import { BankChargeModal, isBankChargeVoucher, BankChargeSavePayload } from './B
 import { formatPKR, toIsoDate, formatPakistaniDate, downloadCSVContent } from '../lib/formatters';
 import { notifySyncStatus, formatDeleteErrorMessage } from '../lib/voucherSync';
 import { appsScriptPost } from '../lib/appsScriptApi';
-import { refreshSwitchedHeadsAfterSave } from '../lib/apiEngine';
+import { refreshAfterSave } from '../lib/apiEngine';
 import {
   Search,
   Filter,
@@ -254,8 +254,8 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
       }
 
       notifySyncStatus('connected');
-      // Background fresh heads read; never blocks or undoes the delete.
-      void refreshSwitchedHeadsAfterSave();
+      // Background fresh cycle; never blocks or undoes the delete.
+      void refreshAfterSave();
       setIsDeletingVoucher(false);
       setIsDeleteModalOpen(false);
       setVoucherToDelete(null);
@@ -345,9 +345,9 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
         });
 
         notifySyncStatus('connected');
-        // Background fresh heads read; the confirmed save stands even
+        // Background fresh cycle; the confirmed save stands even
         // if that read fails (Data Health goes loudly stale instead).
-        void refreshSwitchedHeadsAfterSave();
+        void refreshAfterSave();
         return { success: true, message: json.message };
       } else {
         const errMsg = json?.message || json?.error || 'Server rejected save.';
@@ -491,9 +491,9 @@ export const VoucherModule: React.FC<VoucherModuleProps> = ({
         setIsBankChargeModalOpen(false);
         setBcVoucherToAmend(null);
         notifySyncStatus('connected');
-        // Background fresh heads read; the confirmed save stands even
+        // Background fresh cycle; the confirmed save stands even
         // if that read fails (Data Health goes loudly stale instead).
-        void refreshSwitchedHeadsAfterSave();
+        void refreshAfterSave();
         return { success: true, message: json.message };
       } else {
         const errMsg = json?.message || json?.error || 'Server rejected bank charge save.';

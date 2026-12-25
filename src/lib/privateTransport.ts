@@ -2,15 +2,15 @@ import { appsScriptPost, getSessionPin } from './appsScriptApi';
 import { recordDataRoute } from './dataHealth';
 
 // =============================================================
-// Phase 6 private transport (Build A).
+// Phase 6 private transport (Builds A and B).
 //
 // SOURCE_ROUTE is the one switch table: each of the 13 backend
 // sources is 'public' or 'private' in code. There is no
 // localStorage or user toggle, so rollback is a redeploy, never a
-// hidden state on one browser. Build A switches only the three
-// head sources and NS & OWN; Dashboard, vouchers, the six
-// CashBooks and TFC stay on their public feeds (and their shadows
-// keep running) until Builds B and C.
+// hidden state on one browser. Build A switched the three head
+// sources and NS & OWN; Build B switches Dashboard, vouchers and
+// the six CashBooks together (their shadows retire). Only TFC
+// stays on its public feed until Build C.
 //
 // Transport only: no calculation, parser, write, print or export
 // logic lives here. The adapters below are the shadow-proven
@@ -18,18 +18,22 @@ import { recordDataRoute } from './dataHealth';
 // parser receives exactly the shape its public feed produced.
 //
 // Timing, plainly: the measured fresh heads read took about 7.5 s
-// of Apps Script runtime. On the 20-second public poll that would
-// be roughly 22 minutes of script runtime every hour, for heads
-// that move only when a voucher or the sheet itself changes. So
-// the public core keeps polling every 20 s, while a private
-// source is memoised for 3 minutes (about 2.5 minutes of runtime
-// per hour at the measured cost) and re-read sooner only when it
-// matters: Sync Now / a manual screen sync, and one background
-// fresh read after a successful save. Every actual read records
-// its wall cycle time, the backend's own per-source read time and
-// whether the backend cache answered, in Data Health, so a
-// shorter interval can be judged later from live measurements
-// instead of promised now.
+// of Apps Script runtime and the serial core bundle 24-36 s, so a
+// 20-second poll would run private reads almost continuously and
+// burn quota. Build B's approved logic: background auto-sync
+// every 3 minutes (parallel workbook-group POSTs, so wall time is
+// the slowest group, not the sum), a fresh read immediately after
+// a successful save, a fresh check on tab return / screen open
+// when the data is older than 60 seconds, and Sync Now / manual
+// screen sync always fresh. Between those, a private source is
+// memoised for 3 minutes so duplicate and remount callers reuse
+// the cycle instead of re-reading Sheets; the scheduled poll
+// passes maxAgeMs so its 3-minute tick is a real re-read, never a
+// memo hit that would silently stretch the interval to six. Every
+// actual read records its wall cycle time, the backend's own
+// per-source read time and whether the backend cache answered, in
+// Data Health, so a shorter interval can be judged later from
+// live measurements instead of promised now.
 // =============================================================
 
 export type PrivateSourceId =
@@ -38,35 +42,47 @@ export type PrivateSourceId =
   | 'cashbook-SC' | 'cashbook-AA' | 'ns-own' | 'tfc';
 
 export const SOURCE_ROUTE: Record<PrivateSourceId, 'public' | 'private'> = {
-  dashboard: 'public',
+  dashboard: 'private',
   'head-openings': 'private',
   'ns-heads': 'private',
   'aaa-heads': 'private',
-  vouchers: 'public',
-  'cashbook-NS': 'public',
-  'cashbook-PF': 'public',
-  'cashbook-FC': 'public',
-  'cashbook-SEC': 'public',
-  'cashbook-SC': 'public',
-  'cashbook-AA': 'public',
+  vouchers: 'private',
+  'cashbook-NS': 'private',
+  'cashbook-PF': 'private',
+  'cashbook-FC': 'private',
+  'cashbook-SEC': 'private',
+  'cashbook-SC': 'private',
+  'cashbook-AA': 'private',
   'ns-own': 'private',
   tfc: 'public',
 };
 
+/** The eight core sources Build B switched together. */
+export const CORE_SOURCE_IDS: PrivateSourceId[] = [
+  'dashboard', 'vouchers', 'cashbook-NS', 'cashbook-PF', 'cashbook-FC',
+  'cashbook-SEC', 'cashbook-SC', 'cashbook-AA',
+];
+
 /** How long a private source may be reused by routine cycles. */
 export const PRIVATE_MEMO_TTL_MS = 180000;
-// A failed routine read is not retried by every remount and 20-second
+// A failed routine read is not retried by every remount and poll
 // cycle: the next routine attempt waits this long (Sync Now, a manual
 // sync and the post-save read always bypass it). The app's own poll
 // backoff still applies on top.
 export const PRIVATE_FAILURE_COOLDOWN_MS = 60000;
 
 // Workbook groups: one readSources POST per group, because the backend
-// opens a workbook (and fetches its row metadata) once per request.
-// The heads group runs in parallel with the public core fetches in the
-// dashboard cycle; NS & OWN stays on-open, as today. Sources not yet
-// switched form their own group when their build comes.
-const GROUPS: PrivateSourceId[][] = [['head-openings', 'ns-heads', 'aaa-heads'], ['ns-own']];
+// opens a workbook (and fetches its row metadata) once per request,
+// and the groups run in parallel, so a cycle's wall time is roughly
+// its slowest group instead of the serial bundle the shadow measured.
+// NS & OWN stays on-open, as today; TFC forms its own group in Build C.
+const GROUPS: PrivateSourceId[][] = [
+  ['head-openings', 'ns-heads', 'aaa-heads'],
+  ['dashboard', 'vouchers'],
+  ['cashbook-NS', 'cashbook-PF', 'cashbook-FC'],
+  ['cashbook-SEC', 'cashbook-SC', 'cashbook-AA'],
+  ['ns-own'],
+];
 const groupOf = (id: PrivateSourceId): PrivateSourceId[] =>
   GROUPS.find((g) => g.includes(id)) || [id];
 // Proven shadow timeouts: heads 120 s, NS & OWN 90 s (the backend's own
@@ -76,6 +92,10 @@ const timeoutOf = (group: PrivateSourceId[]) => (group.includes('ns-own') ? 9000
 export interface PrivateReadOptions {
   // Bypass the memo, the failure cooldown and the backend cache.
   fresh?: boolean;
+  // Routine callers only: reuse the memo only while it is younger
+  // than this (default the full memo TTL). The 3-minute scheduled
+  // poll passes 60 s so its tick re-reads instead of memo-hitting.
+  maxAgeMs?: number;
   // Identifies one fresh cycle, so the several callers inside that
   // cycle (openings is asked for twice) share its one fresh read
   // instead of each forcing another. Omit for a stand-alone fresh read.
@@ -206,13 +226,14 @@ export async function readPrivateSource(
   id: PrivateSourceId, options: PrivateReadOptions = {},
 ): Promise<PrivateReadResult> {
   const fresh = options.fresh === true;
+  const maxAgeMs = Math.min(options.maxAgeMs ?? PRIVATE_MEMO_TTL_MS, PRIVATE_MEMO_TTL_MS);
   const group = groupOf(id);
   const key = group.join(',');
   for (;;) {
     const entry = memo.get(id);
     if (entry && (fresh
       ? options.cycleId !== undefined && entry.freshCycle === options.cycleId
-      : Date.now() - entry.readAt < PRIVATE_MEMO_TTL_MS)) {
+      : Date.now() - entry.readAt < maxAgeMs)) {
       return { ok: true, source: entry.source, cycleMs: entry.cycleMs, readAt: entry.readAt, fromMemo: true };
     }
     if (fresh && options.cycleId !== undefined && failureCycle.get(id) === options.cycleId) {
@@ -241,7 +262,7 @@ export async function readPrivateSource(
       if (fresh) return !(options.cycleId !== undefined
         && (memo.get(g)?.freshCycle === options.cycleId || failureCycle.get(g) === options.cycleId));
       const e = memo.get(g);
-      return g === id || ((!e || Date.now() - e.readAt >= PRIVATE_MEMO_TTL_MS)
+      return g === id || ((!e || Date.now() - e.readAt >= maxAgeMs)
         && Date.now() >= (failureUntil.get(g) || 0));
     });
     const flight: InFlight = { promise: postGroup(ids, fresh, options.cycleId), fresh, cycleId: options.cycleId, ids };
@@ -303,4 +324,82 @@ export function adaptNsOwnGrid(source: any): string[][] | null {
     row: canonicalRow(r), meta: source.rowMeta[i] as PrivateRowMeta,
   })).filter((e: any) => e.row.some((c: string) => c !== ''));
   return all.filter((e: any) => !e.meta.hidden && !e.meta.filtered).map((e: any) => e.row);
+}
+
+/** Age of the memoised read for a source, or null if none this session. */
+export function privateMemoAgeMs(id: PrivateSourceId): number | null {
+  const entry = memo.get(id);
+  return entry ? Date.now() - entry.readAt : null;
+}
+
+/**
+ * Dashboard / vouchers / CashBook receipts: drop hidden/filtered rows,
+ * as public gviz omits them, and hand the real parser the same
+ * gviz-shaped rows it always consumed. The parsers select by content
+ * (valid head code, numeric Sr.#, dated receipt), so the header row
+ * the private range includes is skipped exactly as gviz's header
+ * inference skipped it. The one intended difference is cheque text
+ * gviz dropped from numeric-inferred columns: preserved here, already
+ * safeguarded by the AAA random-cheque predicate.
+ */
+export function adaptVisibleRows(source: any): any[] | null {
+  if (!Array.isArray(source?.rows) || !Array.isArray(source?.rowMeta)
+    || source.rowMeta.length !== source.rows.length) return null;
+  const meta: PrivateRowMeta[] = source.rowMeta;
+  return source.rows.filter((_: unknown, i: number) => !meta[i].hidden && !meta[i].filtered);
+}
+
+/** Visible data rows (sheet row > 1): the count comparable to the
+ *  public gviz row count, whose header inference dropped row 1. */
+export function privateVisibleDataRowCount(source: any): number | null {
+  if (!Array.isArray(source?.rows) || !Array.isArray(source?.rowMeta)
+    || source.rowMeta.length !== source.rows.length) return null;
+  return (source.rowMeta as PrivateRowMeta[])
+    .filter((m) => m.row > 1 && !m.hidden && !m.filtered).length;
+}
+
+// One K3 cell judged by the CashBook parser's own rules (number,
+// numeric text, dash or zero; anything else is no opening, exactly as
+// the app treated the public cell). Shadow-proven, unchanged.
+function k3CellValue(cell: any): number | null {
+  if (cell === null || cell === undefined) return null;
+  const rawVal = cell.v;
+  if (rawVal !== null && rawVal !== undefined && rawVal !== '' && rawVal !== '-') {
+    const parsedNum = typeof rawVal === 'number' ? rawVal : parseFloat(String(rawVal).replace(/,/g, '').trim());
+    return isNaN(parsedNum) ? null : parsedNum;
+  }
+  return rawVal === '-' || rawVal === 0 ? 0 : null;
+}
+function openingLabelSearch(rows: any[]): number | null {
+  for (const r of rows) {
+    const c = r?.c;
+    if (!c || c.length <= 10) continue;
+    const jVal = String(c[9]?.v || c[9]?.f || '').toLowerCase();
+    if (jVal.includes('opening balance') && c[10]) {
+      const v = c[10].v;
+      if (typeof v === 'number') return v;
+      const p = parseFloat(String(v || '').replace(/,/g, '').trim());
+      if (!isNaN(p)) return p;
+    }
+  }
+  return null;
+}
+
+/**
+ * CashBook opening balance: K3 from the private row whose metadata
+ * says sheet row 3, never a guessed gviz index, then the same label
+ * search over the public window exactly — the first five visible rows
+ * after the header row gviz drops. The AAA accounting-zero K3 (raw 0,
+ * displayed as a dash) reads as 0 here, which is the sheet's truth;
+ * public gviz showed a dash the old parser could not read.
+ */
+export function adaptCashbookOpening(source: any): number | null {
+  if (!Array.isArray(source?.rows) || !Array.isArray(source?.rowMeta)
+    || source.rowMeta.length !== source.rows.length) return null;
+  const meta: PrivateRowMeta[] = source.rowMeta;
+  const i = meta.findIndex((m) => m?.row === 3);
+  const primary = i >= 0 && source.rows[i]?.c?.length > 10 ? k3CellValue(source.rows[i].c[10]) : null;
+  if (primary !== null) return primary;
+  return openingLabelSearch(source.rows.filter((_: unknown, j: number) =>
+    meta[j]?.row > 1 && !meta[j]?.hidden && !meta[j]?.filtered).slice(0, 5));
 }

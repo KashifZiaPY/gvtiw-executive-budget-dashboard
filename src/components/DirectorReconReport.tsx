@@ -867,7 +867,7 @@ export function DirectorReconciliationReport({
     setIsSyncing(true);
     setSyncFeedback('Reading live sheets...');
     try {
-      const result = await fetchLiveCashBookFromGoogleSheet();
+      const result = await fetchLiveCashBookFromGoogleSheet({ fresh: true }); // manual sync is always fresh
       setLiveVouchers(result.vouchers);
       setLiveCashBookStates(result.cashBookStates);
       setSyncFeedback(result.success && !result.partial ? `✓ Live data updated (${result.vouchers.length} vouchers)` : `⚠ ${result.message}`);

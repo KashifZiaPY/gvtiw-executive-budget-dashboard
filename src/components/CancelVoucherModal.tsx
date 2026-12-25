@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Ban, X } from 'lucide-react';
 import type { MasterVoucher } from '../data/cashBookData';
 import { appsScriptPost, isGuestSession } from '../lib/appsScriptApi';
-import { fetchLiveCashBookFromGoogleSheet, refreshSwitchedHeadsAfterSave } from '../lib/apiEngine';
+import { fetchLiveCashBookFromGoogleSheet, refreshAfterSave } from '../lib/apiEngine';
 import { isCancelledVoucher } from '../lib/voucherStatus';
 import { formatPKR } from '../lib/formatters';
 import { parseDateToTimestamp, resolveKnownBankKey } from '../lib/reportingEngine';
@@ -131,8 +131,10 @@ export const CancelVoucherModal: React.FC<{
         } catch {}
         onCancelled?.({ ...v, entryStatus: 'CANCELLED' });
         void (async () => {
-          try { await fetchLiveCashBookFromGoogleSheet(); } catch {}
-          await refreshSwitchedHeadsAfterSave();
+          // Fresh reads only after a cancellation: the memo must never
+          // answer with the pre-cancel voucher list or CashBook legs.
+          try { await fetchLiveCashBookFromGoogleSheet({ fresh: true }); } catch {}
+          refreshAfterSave();
         })();
         setDone(`${v.voucherNo} is CANCELLED — Not Paid. The row is retained with its original values, ${json.legsRemoved ?? ''} CashBook leg(s) removed, reason and date in the Audit Log. Figures are refreshing from the Sheet now; verify the Dashboard, CashBook and Data Health before presenting any report.`);
         return;
@@ -334,7 +336,9 @@ export const CancelVoucherDoor: React.FC<{
     let alive = true;
     (async () => {
       try {
-        const res = loadFresh ? await loadFresh() : await fetchLiveCashBookFromGoogleSheet();
+        // Fail-closed fresh read: bypass memo/cooldown/backend cache,
+        // so nobody cancels from a stale list (Build B private route).
+        const res = loadFresh ? await loadFresh() : await fetchLiveCashBookFromGoogleSheet({ fresh: true });
         if (!alive) return;
         if (!res.success || !Array.isArray(res.vouchers)) {
           setLoadError('The fresh voucher list could not be read, so this door stays closed. Nobody cancels from a stale cache — check the connection / Data Health and reopen.');

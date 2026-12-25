@@ -25,7 +25,7 @@ import { PinLockScreen } from './components/PinLockScreen';
 import { AnimatedSplashLogos } from './components/AnimatedSplashLogos';
 import { INITIAL_MASTER_VOUCHERS } from './data/cashBookData';
 import { AlertTriangle, Calculator, Landmark } from 'lucide-react';
-import { fetchDashboardPayload, getLastGoodDashboardPayload } from './lib/apiEngine';
+import { fetchDashboardPayload, FRESH_SYNC_EVENT, getLastGoodDashboardPayload } from './lib/apiEngine';
 import { resetPrivateTransport } from './lib/privateTransport';
 import { clearSensitiveCachesOnLock, purgeStoredAppsScriptEndpoint } from './lib/appsScriptApi';
 import { resetPayeeListCache } from './lib/payeeList';
@@ -164,10 +164,11 @@ export default function App() {
   // Selected Category Filter
   const [selectedCategory, setSelectedCategory] = useState<CategoryType | 'ALL'>('ALL');
 
-  // Auto Sync Interval (in seconds, 20s default). The public core keeps
-  // this poll in Build A; private sources carry their own 3-minute memo
-  // (privateTransport), so no private read can run every 20 seconds.
-  const [autoSyncInterval, setAutoSyncInterval] = useState<number>(20);
+  // Background auto-sync (seconds). Build B approved logic: 3 minutes,
+  // because a private core cycle itself takes tens of seconds; a fresh
+  // read still runs immediately after a save, on tab return / screen
+  // open when data is older than 60 seconds, and on Sync Now.
+  const [autoSyncInterval, setAutoSyncInterval] = useState<number>(180);
 
   // Print Modal
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
@@ -237,11 +238,17 @@ export default function App() {
     }
   }, []);
 
-  const pollRef = useRef({ sequence: 0, inFlight: false, failures: 0, nextAt: 0 });
+  const pollRef = useRef({ sequence: 0, inFlight: false, failures: 0, nextAt: 0, lastEndedAt: 0 });
+  const retryRef = useRef<number | null>(null);
+  // A post-save fresh read that arrives mid-cycle must not be lost:
+  // the running cycle may have started before the save landed.
+  const pendingFreshRef = useRef(false);
   const handleLock = useCallback(() => {
     // An in-flight cycle belongs to the old session: its first paint
     // and its final payload are both dropped, never shown or kept.
-    pollRef.current.sequence++; pollRef.current.inFlight = false;
+    pollRef.current.sequence++; pollRef.current.inFlight = false; pollRef.current.lastEndedAt = 0;
+    if (retryRef.current !== null) { window.clearTimeout(retryRef.current); retryRef.current = null; }
+    pendingFreshRef.current = false;
     setIsRefreshing(false);
     setIsUnlocked(false);
     setStoredPin('');
@@ -266,8 +273,20 @@ export default function App() {
   const isAdmin = isUnlocked && sessionRole === 'admin';
 
   // Fetch Dashboard State from High-Performance Backend or Autonomous Engine
-  const fetchDashboardData = useCallback(async (isSilent = false) => {
-    if (isSilent && (pollRef.current.inFlight || document.hidden || Date.now() < pollRef.current.nextAt)) return;
+  // isSilent: no spinner (poll, tab return, screen open, post-save,
+  // failure retry). forceFresh: bypass memo/cooldown/backend cache
+  // and the failure backoff, still silently.
+  const fetchDashboardData = useCallback(async (isSilent = false, forceFresh = false, queueIfBusy = false) => {
+    if (pollRef.current.inFlight) {
+      // Silent callers never double a cycle; a post-save fresh read
+      // queues behind it instead of being lost. Sync Now (non-silent)
+      // preempts as before: the sequence drops the old payload and
+      // the transport makes the fresh read wait its turn.
+      if (queueIfBusy) pendingFreshRef.current = true;
+      if (isSilent) return;
+    }
+    if (isSilent && document.hidden) return;
+    if (isSilent && !forceFresh && Date.now() < pollRef.current.nextAt) return;
     const sequence = ++pollRef.current.sequence; pollRef.current.inFlight = true;
     // Sync UX: the cycle token starts synchronously, before any await,
     // so a refresh/return shows the subtle Syncing chip from the first
@@ -276,15 +295,18 @@ export default function App() {
     const syncToken = beginDataSync();
     if (!isSilent) setIsRefreshing(true);
     try {
-      // First load, Sync Now and retry are fresh (memo, cooldown and
-      // backend cache bypassed, backoff already bypassed above); the
-      // silent poll is routine and reuses the private memo. Load fix:
-      // the public core paints as soon as it lands, labelled not fully
+      // First load, Sync Now, post-save, tab-return/screen-open stale
+      // checks and failure retry are fresh (memo, cooldown and backend
+      // cache bypassed); the 3-minute silent poll is routine but caps
+      // memo reuse at 60 seconds so its tick is a real re-read, never
+      // a memo hit stretching the interval. Load fix:
+      // the core paints as soon as it lands, labelled not fully
       // live, while this call stays in flight — Syncing shown, polls
       // held — until the private heads land and the follow-up cycle
       // returns the exact payload.
       const json = await fetchDashboardPayload({
-        fresh: !isSilent,
+        fresh: !isSilent || forceFresh,
+        maxAgeMs: 60000,
         onFirstPaint: (first) => {
           if (sequence !== pollRef.current.sequence) return;
           setData(first); setError(null);
@@ -293,14 +315,28 @@ export default function App() {
       if (sequence !== pollRef.current.sequence) return;
       setData(json);
       setError(null);
-      if (overallDataHealth().state === 'live') { pollRef.current.failures = 0; pollRef.current.nextAt = 0; }
-      else { pollRef.current.failures++; pollRef.current.nextAt = Date.now() + Math.min(300000, 20000 * 2 ** pollRef.current.failures); }
+      if (overallDataHealth().state === 'live') {
+        pollRef.current.failures = 0; pollRef.current.nextAt = 0;
+        if (retryRef.current !== null) { window.clearTimeout(retryRef.current); retryRef.current = null; }
+      } else {
+        // A failed cycle stays loud in Data Health and retries fresh
+        // sooner than the 3-minute poll (45 s, doubling, cap 3 min);
+        // the poll tick itself is held by nextAt until then.
+        pollRef.current.failures++;
+        const retryMs = Math.min(180000, 45000 * 2 ** (pollRef.current.failures - 1));
+        pollRef.current.nextAt = Date.now() + retryMs;
+        if (retryRef.current !== null) window.clearTimeout(retryRef.current);
+        retryRef.current = window.setTimeout(() => { retryRef.current = null; void fetchDashboardData(true, true); }, retryMs);
+      }
     } catch (err: any) {
       console.error('Error fetching dashboard:', err);
       setError(err.message || 'Error loading financial ledger');
     } finally {
       endDataSync(syncToken);
-      if (sequence === pollRef.current.sequence) { pollRef.current.inFlight = false; setLoading(false); setIsRefreshing(false); }
+      if (sequence === pollRef.current.sequence) {
+        pollRef.current.inFlight = false; pollRef.current.lastEndedAt = Date.now(); setLoading(false); setIsRefreshing(false);
+        if (pendingFreshRef.current) { pendingFreshRef.current = false; void fetchDashboardData(true, true); }
+      }
     }
   }, []);
 
@@ -337,14 +373,40 @@ export default function App() {
     return () => clearInterval(timer);
   }, [autoSyncInterval, fetchDashboardData, isUnlocked]);
 
-  // Returning to a hidden/sleeping tab starts a cycle at once (the
-  // silent guards still apply: in-flight and failure backoff are
-  // respected), instead of up to 20 s of old data labelled live.
+  // Approved fresh checks: returning to a hidden/sleeping tab, or
+  // opening a screen, reads fresh at once when the last cycle ended
+  // over 60 seconds ago; younger data is left alone (no fetch), and a
+  // cycle already in flight is never doubled. Hidden tabs do no
+  // polling work at all: the interval tick returns on document.hidden.
   useEffect(() => {
     if (!isUnlocked) return;
-    const onVisible = () => { if (!document.hidden) fetchDashboardData(true); };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
+    const freshIfStale = () => {
+      if (document.hidden || pollRef.current.inFlight) return;
+      if (pollRef.current.lastEndedAt && Date.now() - pollRef.current.lastEndedAt > 60000)
+        void fetchDashboardData(true, true);
+    };
+    document.addEventListener('visibilitychange', freshIfStale);
+    window.addEventListener('focus', freshIfStale);
+    return () => {
+      document.removeEventListener('visibilitychange', freshIfStale);
+      window.removeEventListener('focus', freshIfStale);
+    };
+  }, [fetchDashboardData, isUnlocked]);
+
+  // Screen open (module switch): same >60-second fresh check.
+  useEffect(() => {
+    if (!isUnlocked || !data) return;
+    if (pollRef.current.lastEndedAt && Date.now() - pollRef.current.lastEndedAt > 60000)
+      void fetchDashboardData(true, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeModule, isUnlocked]);
+
+  // Post-save: one silent fresh cycle immediately (refreshAfterSave).
+  useEffect(() => {
+    if (!isUnlocked) return;
+    const onSave = () => { void fetchDashboardData(true, true, true); };
+    window.addEventListener(FRESH_SYNC_EVENT, onSave);
+    return () => window.removeEventListener(FRESH_SYNC_EVENT, onSave);
   }, [fetchDashboardData, isUnlocked]);
 
   // Export Excel / CSV Handler

@@ -25,8 +25,8 @@ import {
 import { syncLiveNsAndAaaHeadBudgets, getAaaHeadBudgetRows, isAaaBankAccount } from './headBalanceService';
 import { INITIAL_MASTER_VOUCHERS, MasterVoucher } from '../data/cashBookData';
 import { clearDataRefreshing, getDataHealth, hasCache, markDataRefreshing, overallDataHealth, recordDataProblem, recordDataSuccess } from './dataHealth';
-import { stashCoreSnapshot, stashHeadsSnapshot } from './privateShadow';
-import { adaptHeadOpeningsRows, invalidatePrivateMemo, newPrivateCycleId, peekPrivateMemo, readPrivateSource, SOURCE_ROUTE, type PrivateReadOptions } from './privateTransport';
+import { stashHeadsSnapshot } from './privateShadow';
+import { adaptCashbookOpening, adaptHeadOpeningsRows, adaptVisibleRows, invalidatePrivateMemo, newPrivateCycleId, peekPrivateMemo, privateMemoAgeMs, privateVisibleDataRowCount, readPrivateSource, SOURCE_ROUTE, type PrivateReadOptions } from './privateTransport';
 import { getSessionPin } from './appsScriptApi';
 import { activeVouchers as nonCancelledVouchers, isCancelledVoucher } from './voucherStatus';
 
@@ -479,21 +479,40 @@ export function nsUtilityPayments(sheetCombined: number, aaaGross: number): numb
   return pureNsPayments(sheetCombined, aaaGross);
 }
 
-// The Dashboard sheet's raw response, fetched on its own so a cycle can
-// start it beside the public core instead of after it (load fix). Only
-// the network wait moves: syncDirectFromGoogleSheet still applies the
-// rows after vouchers, openings and budgets, in the exact old order,
-// and its existing loud guards (vouchers not live, AAA exceeding the
-// sheet) still keep last-good heads rather than show a wrong figure.
-async function fetchDashboardSheetText(): Promise<string> {
+// The Dashboard sheet's rows, fetched on their own so a cycle can
+// start them beside the rest of the core instead of after it (load
+// fix). Build B: the authenticated private readSources route; the
+// shadow-proven adapter hands syncDirectFromGoogleSheet exactly the
+// gviz-shaped rows the public feed produced, applied after vouchers,
+// openings and budgets in the exact old order, with its existing loud
+// guards (vouchers not live, AAA exceeding the sheet) keeping
+// last-good heads rather than showing a wrong figure. A private
+// failure throws into that same guard path — never a silent public
+// fallback for a switched source.
+async function fetchDashboardRows(privateOptions: PrivateReadOptions): Promise<{ rows: any[]; fromMemo: boolean; readAt?: number }> {
+  if (SOURCE_ROUTE.dashboard === 'private') {
+    const result = await readPrivateSource('dashboard', privateOptions);
+    if (!result.ok) throw new Error(result.discarded ? 'locked' : 'Dashboard sheet unavailable');
+    const rows = adaptVisibleRows(result.source);
+    if (!rows || !rows.length) {
+      invalidatePrivateMemo('dashboard');
+      throw new Error('No dashboard rows');
+    }
+    return { rows, fromMemo: result.fromMemo, readAt: result.readAt };
+  }
   const gvizUrl =
     'https://docs.google.com/spreadsheets/d/1wU3zS6BSrCJuFqio8Az7sKkCcwuTOSeJ8GRW7FhCRls/gviz/tq?tqx=out:json';
   const res = await fetch(`${gvizUrl}&_t=${Date.now()}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.text();
+  const text = await res.text();
+  const match = text.match(/setResponse\((.*)\);/s);
+  if (!match || !match[1]) throw new Error('Invalid dashboard response');
+  const rows = JSON.parse(match[1])?.table?.rows;
+  if (!Array.isArray(rows) || !rows.length) throw new Error('No dashboard rows');
+  return { rows, fromMemo: false };
 }
 
-export async function syncDirectFromGoogleSheet(accounts: AccountHead[], prefetched?: Promise<string>): Promise<{
+export async function syncDirectFromGoogleSheet(accounts: AccountHead[], prefetched?: Promise<{ rows: any[]; fromMemo: boolean; readAt?: number }>): Promise<{
   changed: number;
   spotlight: string | null;
   latestTransactionTs: string | null;
@@ -501,13 +520,7 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[], prefetc
   rowCount: number;
 }> {
   try {
-    const text = await (prefetched ?? fetchDashboardSheetText());
-    const match = text.match(/setResponse\((.*)\);/s);
-    if (!match || !match[1]) throw new Error('Invalid dashboard response');
-
-    const data = JSON.parse(match[1]);
-    const rows = data?.table?.rows;
-    if (!Array.isArray(rows) || !rows.length) throw new Error('No dashboard rows');
+    const { rows, readAt } = await (prefetched ?? fetchDashboardRows({}));
 
     const cleanNum = (val: any): number => {
       if (val === null || val === undefined) return 0;
@@ -590,8 +603,7 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[], prefetc
       const cancelledAaaPresent = acc.category === 'Non Salary' && !!separation && (separation.cancelledAaaCounts[code] || 0) > 0;
       if (acc.category === 'Non Salary') {
         // Sheet column G combines NS + AAA for every Non-Salary head.
-        // Display correction only: `rows` stays the raw sheet inputs, so
-        // the shadow snapshot below still compares transport, not this.
+        // Display correction only: `rows` stays the raw sheet inputs.
         // No AAA voucher = the sheet figure stands exactly as before.
         const ns = !separation ? null : aaaPresent ? pureNsPayments(newPayments, separation.aaaGross[code] || 0) : newPayments;
         if (ns === null) {
@@ -780,13 +792,15 @@ export async function syncDirectFromGoogleSheet(accounts: AccountHead[], prefetc
 
     if (!matchedRows) throw new Error('No recognised dashboard heads');
     if (utilityProblem) recordDataProblem('dashboard', { hasCache: true, rowCount: matchedRows, error: utilityProblem });
-    else recordDataSuccess('dashboard', matchedRows);
-    // Shadow proof only (public stays displayed): stash the gviz rows this
-    // sync consumed; the once-per-session private check never delays it.
-    stashCoreSnapshot('dashboard', { rows, validCodes: [...VALID_ACCOUNT_CODES], accountCodes: accounts.map((a) => a.code) });
+    // Memo hit or fresh: Data Health keeps the actual private read
+    // time, even though fresh vouchers may have moved the separation
+    // applied to these rows.
+    else recordDataSuccess('dashboard', matchedRows, readAt);
     return { changed: detectedChanges, spotlight: mostRecentChangedHead, latestTransactionTs: extractedLatestTx, success: true, rowCount: matchedRows };
   } catch (err) {
-    recordDataProblem('dashboard', { hasCache: hasCache(STORAGE_KEY_ACCOUNTS, 'gvtiw_live_accounts_v3'), seed: true, error: err });
+    // Locked mid-read: the old session records and applies nothing.
+    if ((err as Error)?.message !== 'locked')
+      recordDataProblem('dashboard', { hasCache: hasCache(STORAGE_KEY_ACCOUNTS, 'gvtiw_live_accounts_v3'), seed: true, error: err });
     return { changed: 0, spotlight: null, latestTransactionTs: null, success: false, rowCount: 0 };
   }
 }
@@ -810,31 +824,23 @@ function storeLiveHeadOpenings(accounts: AccountHead[], headOpeningMap: Record<s
   } catch {}
 }
 
+/** App listens for this and runs one silent fresh cycle at once. */
+export const FRESH_SYNC_EVENT = 'gvtiw_request_fresh_sync';
+
 /**
- * Build A post-save refresh, switched heads only. Called un-awaited
- * after a confirmed voucher/bank-charge save, amend or delete, so the
- * success message is never blocked on a slow read: one background
- * fresh heads read (openings + NS/AAA budgets in the one group POST,
- * because their formulas move with vouchers). A failed read records
- * the loud Data Health problem inside the fetches and touches nothing
- * else — the confirmed save and its optimistic local voucher are never
- * erased, and there is no retry loop (the next poll or Sync Now
- * recovers). Dashboard/vouchers/CashBooks stay on the 20-second public
- * cycle until Build B gives them their own fresh core read.
+ * Post-save refresh (Build B): called un-awaited after a confirmed
+ * voucher/bank-charge save, amend, delete or cancellation, so the
+ * success message is never blocked on a slow read. It asks App for
+ * one background fresh cycle — heads, Dashboard, vouchers and
+ * CashBooks in their parallel private groups, memo/cooldown/backend
+ * cache bypassed — because every one of those figures moves with a
+ * voucher. If that read fails, Data Health goes loudly stale and the
+ * confirmed save with its optimistic local voucher is never erased;
+ * there is no retry loop (the failure retry, next poll or Sync Now
+ * recovers). The event keeps the payload state where it lives: App.
  */
-export async function refreshSwitchedHeadsAfterSave(): Promise<void> {
-  const options = { fresh: true, cycleId: newPrivateCycleId() };
-  try {
-    const [headOpeningMap] = await Promise.all([
-      fetchLiveHeadWiseOpeningBalances(options),
-      syncLiveNsAndAaaHeadBudgets(options),
-    ]);
-    if (headOpeningMap && Object.keys(headOpeningMap).length > 0) {
-      storeLiveHeadOpenings(getAccountsStore(), headOpeningMap);
-    }
-  } catch (err) {
-    console.warn('Post-save private heads refresh:', err);
-  }
+export function refreshAfterSave(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(FRESH_SYNC_EVENT));
 }
 
 /**
@@ -885,8 +891,8 @@ export function getLastGoodDashboardPayload(): DashboardResponse | null {
 const HEAD_SOURCE_IDS = ['head-openings', 'ns-heads', 'aaa-heads'] as const;
 
 // One dashboard cycle, exactly as Build A ran it, with two timing
-// options for the load fix below: skipHeads paints from the public
-// core plus whatever head caches already exist, without asking the
+// options for the load fix below: skipHeads paints from the core
+// plus whatever head caches already exist, without asking the
 // private heads at all; clearHeadsRefreshing ends the refreshing
 // demotion once the landed heads have been applied here, before the
 // payload's own status is computed. No figure, parser or apply order
@@ -896,20 +902,12 @@ async function fetchDashboardCycle(cycle: {
   skipHeads?: boolean;
   clearHeadsRefreshing?: boolean;
 }): Promise<DashboardResponse> {
-  // 1. Try server endpoint first
-  try {
-    const res = await fetch('/api/dashboard');
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch {
-    // server not present (static deploy) - use autonomous client engine
-  }
-
-  // 2. Client-side autonomous ledger execution. The Dashboard sheet
-  // starts downloading now, beside the core; it is still applied last.
-  const dashboardText = fetchDashboardSheetText();
-  dashboardText.catch(() => {}); // the rejection is handled where it is awaited
+  // Client-side autonomous ledger execution. The Dashboard private
+  // read starts now, in parallel with the other workbook groups; it
+  // is still applied last. (The dead /api/dashboard lead call is
+  // removed: no silent second route can ever answer.)
+  const dashboardRows = fetchDashboardRows(cycle.privateOptions);
+  dashboardRows.catch(() => {}); // the rejection is handled where it is awaited
   const accounts = getAccountsStore();
   const vouchers = getVouchersStore();
   const audits = getAuditsStore();
@@ -960,7 +958,7 @@ async function fetchDashboardCycle(cycle: {
   }
 
   // Live Sheet Sync
-  const syncResult = await syncDirectFromGoogleSheet(accounts, dashboardText);
+  const syncResult = await syncDirectFromGoogleSheet(accounts, dashboardRows);
   if (syncResult.spotlight) {
     spotlight = syncResult.spotlight === 'A03302' ? 'A03302-AA' : syncResult.spotlight;
     localStorage.setItem(STORAGE_KEY_SPOTLIGHT, spotlight);
@@ -1020,8 +1018,8 @@ async function fetchDashboardCycle(cycle: {
  * otherwise — and the Dashboard sheet only started after all of it.
  *
  * Now, when the caller can paint twice: the one grouped heads POST
- * starts in the background, the first phase paints from the public
- * core and Dashboard plus the head caches already on the browser
+ * starts in the background, the first phase paints from the core
+ * and Dashboard plus the head caches already on the browser
  * (last-good, or the Dashboard sheet's own openings on a new browser)
  * without awaiting or re-asking the heads, and the moment the heads
  * settle one automatic follow-up runs the whole existing cycle again
@@ -1041,9 +1039,15 @@ async function fetchDashboardCycle(cycle: {
  */
 export async function fetchDashboardPayload(options: {
   fresh?: boolean;
+  // Routine cycles: cap private memo reuse (the 3-minute poll passes
+  // 60 s so its tick re-reads; duplicate callers inside the cycle
+  // still share the one group POST).
+  maxAgeMs?: number;
   onFirstPaint?: (payload: DashboardResponse) => void;
 } = {}): Promise<DashboardResponse> {
-  const privateOptions: PrivateReadOptions = options.fresh ? { fresh: true, cycleId: newPrivateCycleId() } : {};
+  const privateOptions: PrivateReadOptions = options.fresh
+    ? { fresh: true, cycleId: newPrivateCycleId() }
+    : { maxAgeMs: options.maxAgeMs };
   const pin = getSessionPin();
   if (!options.onFirstPaint || !pin
     || HEAD_SOURCE_IDS.some((id) => SOURCE_ROUTE[id] !== 'private')
@@ -1421,9 +1425,12 @@ export interface LiveCashBookFetchResult {
   openingBalances: Record<BankAccountKey, number | null>;
   failedBanks: BankAccountKey[];
   rowCounts: Record<BankAccountKey, number>;
+  // Actual private read time per bank (memo hits keep their original
+  // read time), so Data Health last-good stays honest.
+  readAts: Partial<Record<BankAccountKey, number>>;
 }
 
-export async function fetchLiveReceiptsFromCashBooks(): Promise<LiveCashBookFetchResult> {
+export async function fetchLiveReceiptsFromCashBooks(privateOptions: PrivateReadOptions = {}): Promise<LiveCashBookFetchResult> {
   const receiptsResult: Record<BankAccountKey, LiveReceiptEntry[]> = {
     NS: [],
     PF: [],
@@ -1469,102 +1476,91 @@ export async function fetchLiveReceiptsFromCashBooks(): Promise<LiveCashBookFetc
 
   const bankKeys = Object.keys(CASHBOOK_SPREADSHEET_IDS) as BankAccountKey[];
   const failedBanks: BankAccountKey[] = [];
+  const readAts: Partial<Record<BankAccountKey, number>> = {};
   const rowCounts = {} as Record<BankAccountKey, number>;
+
+  // One bank's rows + K3 opening, by its route. Build B: the private
+  // readSources route, shadow-proven adapters (visible rows for the
+  // receipt parser, K3 from sheet row 3 by metadata). A private
+  // failure returns null into the same last-good handling below —
+  // never a silent public fallback for a switched source.
+  const fetchBankRows = async (key: BankAccountKey): Promise<{ rows: any[]; opening: number | null; rowCount: number; readAt?: number } | null> => {
+    const sourceId = `cashbook-${key}` as const;
+    if (SOURCE_ROUTE[sourceId] === 'private') {
+      const result = await readPrivateSource(sourceId, privateOptions);
+      if (!result.ok) return null;
+      const rows = adaptVisibleRows(result.source);
+      if (!rows) { invalidatePrivateMemo(sourceId); return null; }
+      return {
+        rows,
+        opening: adaptCashbookOpening(result.source),
+        rowCount: privateVisibleDataRowCount(result.source) ?? rows.length,
+        readAt: result.readAt,
+      };
+    }
+    const spreadsheetId = CASHBOOK_SPREADSHEET_IDS[key];
+    const gvizUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:json&sheet=CASH%20BOOK%2026-27&_t=${Date.now()}`;
+    let res: Response | null = null;
+    try {
+      res = await fetch(gvizUrl);
+    } catch {
+      await new Promise((r) => setTimeout(r, 400));
+      try { res = await fetch(gvizUrl); } catch { res = null; }
+    }
+    if (!res || !res.ok) return null;
+    const text = await res.text();
+    const match = text.match(/setResponse\((.*)\);/s);
+    if (!match || !match[1]) return null;
+    const rows = JSON.parse(match[1])?.table?.rows;
+    if (!Array.isArray(rows)) return null;
+    // Opening Balance from cell K3: sheet row 3 is gviz rows[1], column K index 10.
+    let opening: number | null = null;
+    if (rows.length > 1 && rows[1]?.c && rows[1].c.length > 10) {
+      const cellK3 = rows[1].c[10];
+      if (cellK3 !== null && cellK3 !== undefined) {
+        const rawVal = cellK3.v;
+        if (rawVal !== null && rawVal !== undefined && rawVal !== '' && rawVal !== '-') {
+          const parsedNum = typeof rawVal === 'number' ? rawVal : parseFloat(String(rawVal).replace(/,/g, '').trim());
+          if (!isNaN(parsedNum)) opening = parsedNum;
+        } else if (rawVal === '-' || rawVal === 0) opening = 0;
+      }
+    }
+    if (opening === null) {
+      for (let r = 0; r < Math.min(5, rows.length); r++) {
+        const c = rows[r]?.c;
+        if (!c || c.length <= 10) continue;
+        const jVal = String(c[9]?.v || c[9]?.f || '').toLowerCase();
+        if (jVal.includes('opening balance') && c[10]) {
+          const v = c[10].v;
+          if (typeof v === 'number') { opening = v; break; }
+          const p = parseFloat(String(v || '').replace(/,/g, '').trim());
+          if (!isNaN(p)) { opening = p; break; }
+        }
+      }
+    }
+    return { rows, opening, rowCount: rows.length };
+  };
 
   await Promise.all(
     bankKeys.map(async (key) => {
       try {
-        const spreadsheetId = CASHBOOK_SPREADSHEET_IDS[key];
-        const gvizUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:json&sheet=CASH%20BOOK%2026-27&_t=${Date.now()}`;
-
-        let res: Response | null = null;
-        try {
-          res = await fetch(gvizUrl);
-        } catch {
-          // Retry once after a brief pause if transient network error
-          await new Promise((r) => setTimeout(r, 400));
-          try {
-            res = await fetch(gvizUrl);
-          } catch {
-            res = null;
-          }
-        }
-
-        if (!res || !res.ok) {
-          // Gracefully fallback to initial receipt entries if any
-          const fallbackReceipts = (INITIAL_CASHBOOK_STATES[key]?.entries || [])
+        const got = await fetchBankRows(key);
+        if (!got) {
+          // Gracefully fallback to initial receipt entries if any; the
+          // caller replaces a failed bank with its last-good state.
+          receiptsResult[key] = (INITIAL_CASHBOOK_STATES[key]?.entries || [])
             .filter((e) => (e.receipts || 0) > 0)
             .map((e) => ({
-              id: e.id,
-              date: e.date,
-              month: e.month,
-              particulars: e.particulars,
-              paidToBy: e.paidToBy,
-              head: e.accountHead,
-              chq: e.chequeNo,
-              amount: e.receipts,
+              id: e.id, date: e.date, month: e.month, particulars: e.particulars,
+              paidToBy: e.paidToBy, head: e.accountHead, chq: e.chequeNo, amount: e.receipts,
             }));
-          receiptsResult[key] = fallbackReceipts;
           openingBalancesResult[key] = null;
           failedBanks.push(key);
           return;
         }
-
-        const text = await res.text();
-        const match = text.match(/setResponse\((.*)\);/s);
-        if (!match || !match[1]) {
-          openingBalancesResult[key] = null;
-          failedBanks.push(key);
-          return;
-        }
-
-        const parsed = JSON.parse(match[1]);
-        const rows = parsed?.table?.rows;
-        if (!Array.isArray(rows)) {
-          openingBalancesResult[key] = null;
-          failedBanks.push(key);
-          return;
-        }
-
-        // PART 1: Extract live Opening Balance from cell K3
-        // In Google Sheets: Row 1 is header labels, Row 2 is Totals, Row 3 is cell K3.
-        // In GViz default response: Sheet Row 3 is index rows[1].
-        // Column K is column index 10 (0-indexed: A=0..K=10).
-        if (rows.length > 1 && rows[1]?.c && rows[1].c.length > 10) {
-          const cellK3 = rows[1].c[10];
-          if (cellK3 !== null && cellK3 !== undefined) {
-            const rawVal = cellK3.v;
-            if (rawVal !== null && rawVal !== undefined && rawVal !== '' && rawVal !== '-') {
-              const parsedNum = typeof rawVal === 'number' ? rawVal : parseFloat(String(rawVal).replace(/,/g, '').trim());
-              if (!isNaN(parsedNum)) {
-                openingBalancesResult[key] = parsedNum;
-              }
-            } else if (rawVal === '-' || rawVal === 0) {
-              openingBalancesResult[key] = 0;
-            }
-          }
-        }
-
-        // Label-based search for "Opening Balance" row if rows[1] index was shifted
-        if (openingBalancesResult[key] === null) {
-          for (let r = 0; r < Math.min(5, rows.length); r++) {
-            const c = rows[r]?.c;
-            if (!c || c.length <= 10) continue;
-            const jVal = String(c[9]?.v || c[9]?.f || '').toLowerCase();
-            if (jVal.includes('opening balance') && c[10]) {
-              const v = c[10].v;
-              if (typeof v === 'number') {
-                openingBalancesResult[key] = v;
-                break;
-              }
-              const p = parseFloat(String(v || '').replace(/,/g, '').trim());
-              if (!isNaN(p)) {
-                openingBalancesResult[key] = p;
-                break;
-              }
-            }
-          }
-        }
+        const rows = got.rows;
+        openingBalancesResult[key] = got.opening;
+        if (got.readAt) readAts[key] = got.readAt;
 
         const entries: LiveReceiptEntry[] = [];
         let receiptCounter = 1;
@@ -1599,10 +1595,7 @@ export async function fetchLiveReceiptsFromCashBooks(): Promise<LiveCashBookFetc
         }
 
         receiptsResult[key] = entries;
-        rowCounts[key] = rows.length;
-        // Shadow proof only (public stays displayed): stash the gviz rows
-        // this fetch consumed for the once-per-session private check.
-        stashCoreSnapshot(`cashbook-${key}`, rows);
+        rowCounts[key] = got.rowCount;
       } catch {
         // If any GViz request fails or fails to parse, gracefully fall back to initial receipt entries
         const fallbackReceipts = (INITIAL_CASHBOOK_STATES[key]?.entries || [])
@@ -1624,14 +1617,14 @@ export async function fetchLiveReceiptsFromCashBooks(): Promise<LiveCashBookFetc
     })
   );
 
-  return { receipts: receiptsResult, openingBalances: openingBalancesResult, failedBanks, rowCounts };
+  return { receipts: receiptsResult, openingBalances: openingBalancesResult, failedBanks, rowCounts, readAts };
 }
 
 export const STORAGE_KEY_LIVE_CASHBOOKS = 'gvtiw_live_cashbook_states_v3';
 export const STORAGE_KEY_LIVE_VOUCHERS = 'gvtiw_live_vouchers_v3';
 export const STORAGE_KEY_LIVE_SYNC_TS = 'gvtiw_live_cashbook_sync_ts_v3';
 
-export async function fetchLiveCashBookFromGoogleSheet(privateOptions: PrivateReadOptions = {}, options: { skipHeadOpenings?: boolean } = {}): Promise<{
+export async function fetchLiveCashBookFromGoogleSheet(privateOptions: PrivateReadOptions = {}, options: { skipHeadOpenings?: boolean; freshIfOlderThanMs?: number } = {}): Promise<{
   success: boolean;
   cashBookStates: Record<BankAccountKey, CashBookAccountState>;
   vouchers: MasterVoucher[];
@@ -1640,18 +1633,43 @@ export async function fetchLiveCashBookFromGoogleSheet(privateOptions: PrivateRe
   syncTimestamp: string;
   partial?: boolean;
 }> {
+  // Screen-open fresh check: older than the caller's limit (or never
+  // read this session) means a fresh private read; younger reuses the
+  // memo. Explicit fresh always wins.
+  if (!privateOptions.fresh && options.freshIfOlderThanMs !== undefined) {
+    const age = privateMemoAgeMs('vouchers');
+    if (age === null || age > options.freshIfOlderThanMs) privateOptions = { ...privateOptions, fresh: true };
+  }
+  let vouchersReadAt: number | undefined;
+  // CashBook groups start beside the voucher read, not after it: the
+  // cycle wall time is the slowest parallel group. If the voucher
+  // feed fails, these reads are discarded unapplied (Phase 2 rule)
+  // and the catch below records the problem over them.
+  const receiptsPromise = fetchLiveReceiptsFromCashBooks(privateOptions);
+  receiptsPromise.catch(() => {}); // handled where awaited
   try {
-    const res = await fetch(`${LIVE_VOUCHERS_GVIZ_URL}&_t=${Date.now()}`);
-    if (!res.ok) {
-      throw new Error(`Google Sheets responded with HTTP ${res.status}`);
+    // Build B: vouchers on the authenticated private route (guest
+    // identifier column already blanked server-side; cheque text gviz
+    // dropped is preserved and safeguarded downstream). A private
+    // failure throws into the last-good catch below — never a silent
+    // public fallback, and CashBooks are not fetched on a dead
+    // voucher feed, exactly as Phase 2 behaved.
+    let rows: any[];
+    if (SOURCE_ROUTE.vouchers === 'private') {
+      const result = await readPrivateSource('vouchers', privateOptions);
+      if (!result.ok) throw new Error(result.discarded ? 'locked' : 'Voucher sheet unavailable');
+      const adapted = adaptVisibleRows(result.source);
+      if (!adapted) { invalidatePrivateMemo('vouchers'); throw new Error('Voucher sheet unavailable'); }
+      rows = adapted;
+      vouchersReadAt = result.readAt;
+    } else {
+      const res = await fetch(`${LIVE_VOUCHERS_GVIZ_URL}&_t=${Date.now()}`);
+      if (!res.ok) throw new Error(`Google Sheets responded with HTTP ${res.status}`);
+      const text = await res.text();
+      const match = text.match(/setResponse\((.*)\);/s);
+      if (!match || !match[1]) throw new Error('Invalid response structure from Google Sheets');
+      rows = JSON.parse(match[1])?.table?.rows || [];
     }
-    const text = await res.text();
-    const match = text.match(/setResponse\((.*)\);/s);
-    if (!match || !match[1]) {
-      throw new Error('Invalid response structure from Google Sheets');
-    }
-    const parsed = JSON.parse(match[1]);
-    const rows = parsed?.table?.rows || [];
 
     const getVal = (c: any[], idx: number): string => {
       if (!c || idx >= c.length || !c[idx]) return '';
@@ -1704,11 +1722,9 @@ export async function fetchLiveCashBookFromGoogleSheet(privateOptions: PrivateRe
     }
 
     if (parsedVouchers.length === 0) {
+      if (SOURCE_ROUTE.vouchers === 'private') invalidatePrivateMemo('vouchers');
       throw new Error('No voucher entries found in Google Sheet response.');
     }
-    // Shadow proof only (public stays displayed): stash the gviz rows this
-    // sync consumed for the once-per-session private check.
-    stashCoreSnapshot('vouchers', rows);
 
     // Filter out locally deleted vouchers pending Google Sheet backend sync
     let deletedSerials = new Set<number>();
@@ -1732,7 +1748,7 @@ export async function fetchLiveCashBookFromGoogleSheet(privateOptions: PrivateRe
       } catch {}
     }
 
-    recordDataSuccess('vouchers', activeVouchers.length);
+    recordDataSuccess('vouchers', activeVouchers.length, vouchersReadAt);
     // Persist live synchronized vouchers to local cache and notify active UI modules
     try {
       localStorage.setItem(STORAGE_KEY_LIVE_VOUCHERS, JSON.stringify(activeVouchers));
@@ -1755,8 +1771,8 @@ export async function fetchLiveCashBookFromGoogleSheet(privateOptions: PrivateRe
     );
 
     // 1. Fetch authentic receipts & live K3 opening balances from all 6 bank cashbook sheets
-    const { receipts: liveReceiptsMap, openingBalances: liveOpeningBalances, failedBanks, rowCounts } =
-      await fetchLiveReceiptsFromCashBooks();
+    const { receipts: liveReceiptsMap, openingBalances: liveOpeningBalances, failedBanks, rowCounts, readAts } =
+      await receiptsPromise;
 
     // Cache of last successfully-synced states for fallback
     let lastSyncedStates: Record<BankAccountKey, CashBookAccountState> | null = null;
@@ -1983,7 +1999,7 @@ export async function fetchLiveCashBookFromGoogleSheet(privateOptions: PrivateRe
       if (failedBanks.includes(key)) {
         if (lastSyncedStates?.[key]) newStates[key] = lastSyncedStates[key];
         recordDataProblem(`cashbook-${key}`, { hasCache: !!lastSyncedStates?.[key], seed: true, error: 'CashBook sheet unavailable' });
-      } else recordDataSuccess(`cashbook-${key}`, rowCounts[key] ?? newStates[key].entries.length);
+      } else recordDataSuccess(`cashbook-${key}`, rowCounts[key] ?? newStates[key].entries.length, readAts[key]);
     }
     const nowStr = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     try {
@@ -2008,8 +2024,11 @@ export async function fetchLiveCashBookFromGoogleSheet(privateOptions: PrivateRe
   } catch (err: any) {
     let cachedStates: any = null; let cachedVouchers: any = null;
     try { cachedStates = JSON.parse(localStorage.getItem(STORAGE_KEY_LIVE_CASHBOOKS) || 'null'); cachedVouchers = JSON.parse(localStorage.getItem(STORAGE_KEY_LIVE_VOUCHERS) || 'null'); } catch {}
-    recordDataProblem('vouchers', { hasCache: Array.isArray(cachedVouchers), seed: true, error: err });
-    (Object.keys(INITIAL_CASHBOOK_STATES) as BankAccountKey[]).forEach((key) => recordDataProblem(`cashbook-${key}`, { hasCache: !!cachedStates?.[key], seed: true, error: 'Voucher feed unavailable' }));
+    // Locked mid-read: the old session records and applies nothing.
+    if (err?.message !== 'locked') {
+      recordDataProblem('vouchers', { hasCache: Array.isArray(cachedVouchers), seed: true, error: err });
+      (Object.keys(INITIAL_CASHBOOK_STATES) as BankAccountKey[]).forEach((key) => recordDataProblem(`cashbook-${key}`, { hasCache: !!cachedStates?.[key], seed: true, error: 'Voucher feed unavailable' }));
+    }
     return { success: false, partial: true, cashBookStates: cachedStates || INITIAL_CASHBOOK_STATES, vouchers: Array.isArray(cachedVouchers) ? cachedVouchers : INITIAL_MASTER_VOUCHERS, totalVouchers: Array.isArray(cachedVouchers) ? cachedVouchers.length : INITIAL_MASTER_VOUCHERS.length, message: err?.message || 'Failed to fetch live Google Sheet data', syncTimestamp: localStorage.getItem(STORAGE_KEY_LIVE_SYNC_TS) || '' };
   }
 }

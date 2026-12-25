@@ -231,21 +231,25 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
       amount: '',
     });
 
-    await handleSyncLive();
+    await handleSyncLive('fresh');
   };
 
   const handleDeleteReceipt = async (receiptId: string) => {
     if (!window.confirm('Are you sure you want to remove this custom recorded receipt?')) return;
     deleteCashBookReceipt(receiptId);
-    await handleSyncLive();
+    await handleSyncLive('fresh');
   };
 
-  // Instant Live Synchronization with Google Sheets
-  const handleSyncLive = async () => {
+  // Live synchronization (Build B private route). Screen open: fresh
+  // check only when the data is older than 60 seconds, memo otherwise.
+  // After a local receipt change: always fresh.
+  const handleSyncLive = async (mode: 'open' | 'fresh' = 'open') => {
     setIsSyncing(true);
     setSyncStatus('Connecting to Google Sheet...');
     try {
-      const res = await fetchLiveCashBookFromGoogleSheet();
+      const res = mode === 'fresh'
+        ? await fetchLiveCashBookFromGoogleSheet({ fresh: true })
+        : await fetchLiveCashBookFromGoogleSheet({}, { freshIfOlderThanMs: 60000 });
       if (res.success && res.cashBookStates) {
         setCashBookStates(res.cashBookStates);
         if (res.vouchers) setLiveVouchers(res.vouchers);

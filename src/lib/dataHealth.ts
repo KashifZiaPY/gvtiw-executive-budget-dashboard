@@ -4,8 +4,9 @@ export interface DataSourceHealth {
   id: string; label: string; required: boolean; state: DataSourceState;
   lastSuccessAt: string | null; lastAttemptAt: string | null;
   rowCount: number | null; message: string;
-  // Shadow proof lives apart from message: the 20-second sync rewrites
-  // message to plain "Live" every cycle and must not erase the check.
+  // Shadow proof lives apart from message: each sync rewrites
+  // message to plain "Live" and must not erase the check. (Build B
+  // retired the core shadows; TFC's still runs until Build C.)
   // Counts/classes only, never figures. The health key keeps its
   // gvtiw_live_ prefix, so Lock still clears it with the other caches.
   shadowDetail: string | null; shadowCheckedAt: string | null;
@@ -51,11 +52,12 @@ const syncCycles = new Map<number, number>();
 let syncCycleSeq = 0;
 /** A required source whose last good read is older than this, with
  *  nothing fetching, is genuinely old (hidden tab / sleep / paused).
- *  Routine worst case is the heads: 180 s memo + <=20 s poll + the
- *  cycle itself, and that window is in flight anyway. */
+ *  Routine worst case is one 3-minute poll interval plus the cycle
+ *  itself, and that window is in flight anyway; a whole missed or
+ *  failed cycle crosses this line and warns, as it should. */
 export const SYNC_OLD_MS = 5 * 60 * 1000;
 /** A dashboard cycle still in flight after this is hung, not syncing
- *  (the heads read itself times out at 120 s). */
+ *  (the private reads themselves time out at 120 s). */
 export const SYNC_HUNG_MS = 45 * 1000;
 export function beginDataSync(): number {
   const id = ++syncCycleSeq; syncCycles.set(id, Date.now()); healthEvent(); return id;
@@ -121,10 +123,13 @@ export function clearDataRefreshing(ids: string[]): void {
 function update(id: string, patch: Partial<DataSourceHealth>) {
   const all = healthBase().map((s) => s.id === id ? { ...s, ...patch } : s); persist(all);
 }
-export function recordDataSuccess(id: string, rowCount: number | null = null) {
+export function recordDataSuccess(id: string, rowCount: number | null = null, readAtMs?: number) {
   sessionSuccess.add(id); sessionAttempt.add(id); sessionProblems.delete(id);
   const now = new Date().toISOString();
-  update(id, { state: 'live', lastSuccessAt: now, lastAttemptAt: now, rowCount, message: id === 'tfc' ? 'Loaded from BOP_TFC_RAW sheet tab (not portal-live)' : 'Live' });
+  // A memo hit records the actual private read time, never "now":
+  // last-good time stays honest however often the memo is reused.
+  const successAt = readAtMs ? new Date(readAtMs).toISOString() : now;
+  update(id, { state: 'live', lastSuccessAt: successAt, lastAttemptAt: now, rowCount, message: id === 'tfc' ? 'Loaded from BOP_TFC_RAW sheet tab (not portal-live)' : 'Live' });
 }
 export function recordDataDetail(id: string, detail: string) {
   // Separate shadow field only: state/message/warnings are untouched, so a
