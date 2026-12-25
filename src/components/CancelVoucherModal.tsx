@@ -78,7 +78,19 @@ export const CancelVoucherModal: React.FC<{
   const [unknown, setUnknown] = useState(false);
   const [done, setDone] = useState('');
 
-  if (isGuestSession() || (isCancelledVoucher(v) && resumeReason === undefined)) return null;
+  const hidden = isGuestSession() || (isCancelledVoucher(v) && resumeReason === undefined);
+  // Close on Escape key — never while a cancel request is in flight;
+  // Escape only dismisses, it never confirms the cancellation.
+  useEffect(() => {
+    if (hidden) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [hidden, busy, onClose]);
+
+  if (hidden) return null;
 
   const reasonOk = reason.trim().length >= 10 && reason.trim().length <= 500;
   const confirmOk = confirmNo.trim().toUpperCase() === (v.voucherNo || '').trim().toUpperCase() && !!v.voucherNo;
@@ -353,6 +365,17 @@ export const CancelVoucherDoor: React.FC<{
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Close on Escape key — lookup step only; while confirming,
+  // CancelVoucherModal owns Escape and its in-flight guard.
+  useEffect(() => {
+    if (confirming || isGuestSession()) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [confirming, onClose]);
 
   if (isGuestSession()) return null;
   if (confirming && lookup?.voucher) {

@@ -25,8 +25,18 @@ export const DataHealthBanner: React.FC<{ ids?: string[] }> = ({ ids }) => {
   </div>;
 };
 export const DataHealthPanel: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
-  const all = useDataHealth(); if (!open) return null; const overall = syncPresentation(all); const levelOf = new Map(overall.items.map((i) => [i.source.id, i.level]));
-  return createPortal(<div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4" role="dialog" aria-modal="true" aria-label="Data health">
+  const all = useDataHealth();
+  // Close on Escape key
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
+  if (!open) return null; const overall = syncPresentation(all); const levelOf = new Map(overall.items.map((i) => [i.source.id, i.level]));
+  return createPortal(<div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4" role="dialog" aria-modal="true" aria-label="Data health" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
     <div className="max-h-[90vh] w-full max-w-3xl overflow-auto rounded-2xl bg-white p-5 text-slate-900 shadow-2xl">
       <div className="mb-4 flex items-start justify-between gap-4"><div><h3 className="text-lg font-extrabold text-emerald-800">Data Health</h3><p className="text-sm font-semibold">{overall.label}. Required sources must be live before the app says Connected &amp; Live.</p></div>
       <button onClick={onClose} aria-label="Close data health" className="rounded-lg border p-2"><X size={18}/></button></div>

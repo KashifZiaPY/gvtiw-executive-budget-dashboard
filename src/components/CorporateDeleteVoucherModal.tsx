@@ -37,6 +37,17 @@ export const CorporateDeleteVoucherModal: React.FC<CorporateDeleteVoucherModalPr
   customGvtiwLogo,
   darkMode = true,
 }) => {
+  // Close on Escape key — never while a delete is in flight;
+  // Escape only dismisses, it never confirms the deletion.
+  React.useEffect(() => {
+    if (!isOpen || isDeleting) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isDeleting, onClose]);
+
   if (!isOpen && !isDeleting) return null;
 
   return (
