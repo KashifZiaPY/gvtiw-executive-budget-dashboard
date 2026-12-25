@@ -632,6 +632,8 @@ export default function App() {
           <section aria-label="Digital Multi-Account CashBook">
             <CashBookModule
               darkMode={darkMode}
+              isAdmin={isAdmin}
+              onUnlock={handleUnlock}
               customGvtiwLogo={customGvtiwLogo}
               customTevtaLogo={customTevtaLogo}
               customGopLogo={customGopLogo}

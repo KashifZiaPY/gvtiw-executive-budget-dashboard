@@ -72,6 +72,9 @@ import {
 
 interface CashBookModuleProps {
   darkMode: boolean;
+  /** Build C: TFC hub inside is admin-only; guest gets the lock. */
+  isAdmin?: boolean;
+  onUnlock?: (typedPin: string, role: 'admin' | 'guest') => void;
   customGvtiwLogo?: string | null;
   customTevtaLogo?: string | null;
   customGopLogo?: string | null;
@@ -79,6 +82,8 @@ interface CashBookModuleProps {
 
 export const CashBookModule: React.FC<CashBookModuleProps> = ({
   darkMode,
+  isAdmin = false,
+  onUnlock,
   customGvtiwLogo,
   customTevtaLogo,
   customGopLogo,
@@ -2420,6 +2425,8 @@ export const CashBookModule: React.FC<CashBookModuleProps> = ({
             </div>
             <TfcChallanHub
               darkMode={darkMode}
+              isAdmin={isAdmin}
+              onUnlock={onUnlock}
               customGvtiwLogo={customGvtiwLogo}
               customTevtaLogo={customTevtaLogo}
               customGopLogo={customGopLogo}

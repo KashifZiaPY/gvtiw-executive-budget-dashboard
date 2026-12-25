@@ -2,15 +2,16 @@ import { appsScriptPost, getSessionPin } from './appsScriptApi';
 import { recordDataRoute } from './dataHealth';
 
 // =============================================================
-// Phase 6 private transport (Builds A and B).
+// Phase 6 private transport (Builds A, B and C).
 //
 // SOURCE_ROUTE is the one switch table: each of the 13 backend
 // sources is 'public' or 'private' in code. There is no
 // localStorage or user toggle, so rollback is a redeploy, never a
 // hidden state on one browser. Build A switched the three head
 // sources and NS & OWN; Build B switches Dashboard, vouchers and
-// the six CashBooks together (their shadows retire). Only TFC
-// stays on its public feed until Build C.
+// the six CashBooks together (their shadows retire); Build C
+// switches TFC, admin-only (guest deny enforced server-side by
+// role + Script Property, never by this client). All 13 private.
 //
 // Transport only: no calculation, parser, write, print or export
 // logic lives here. The adapters below are the shadow-proven
@@ -54,7 +55,7 @@ export const SOURCE_ROUTE: Record<PrivateSourceId, 'public' | 'private'> = {
   'cashbook-SC': 'private',
   'cashbook-AA': 'private',
   'ns-own': 'private',
-  tfc: 'public',
+  tfc: 'private',
 };
 
 /** The eight core sources Build B switched together. */
@@ -75,19 +76,20 @@ export const PRIVATE_FAILURE_COOLDOWN_MS = 60000;
 // opens a workbook (and fetches its row metadata) once per request,
 // and the groups run in parallel, so a cycle's wall time is roughly
 // its slowest group instead of the serial bundle the shadow measured.
-// NS & OWN stays on-open, as today; TFC forms its own group in Build C.
+// NS & OWN and TFC stay on-open, as today; each its own group.
 const GROUPS: PrivateSourceId[][] = [
   ['head-openings', 'ns-heads', 'aaa-heads'],
   ['dashboard', 'vouchers'],
   ['cashbook-NS', 'cashbook-PF', 'cashbook-FC'],
   ['cashbook-SEC', 'cashbook-SC', 'cashbook-AA'],
   ['ns-own'],
+  ['tfc'],
 ];
 const groupOf = (id: PrivateSourceId): PrivateSourceId[] =>
   GROUPS.find((g) => g.includes(id)) || [id];
 // Proven shadow timeouts: heads 120 s, NS & OWN 90 s (the backend's own
 // budget is 100 s checked before each source).
-const timeoutOf = (group: PrivateSourceId[]) => (group.includes('ns-own') ? 90000 : 120000);
+const timeoutOf = (group: PrivateSourceId[]) => (group.includes('ns-own') || group.includes('tfc') ? 90000 : 120000);
 
 export interface PrivateReadOptions {
   // Bypass the memo, the failure cooldown and the backend cache.

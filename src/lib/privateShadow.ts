@@ -1,5 +1,4 @@
 import { appsScriptPost, getSessionPin, isGuestSession } from './appsScriptApi';
-import { parseGoogleSheetRawToTfcChallans } from '../data/tfcChallanData';
 import { recordDataDetail } from './dataHealth';
 import { EXACT_BANK_TO_KEY, isRealCheque } from './exceptionsTieOut';
 
@@ -785,70 +784,3 @@ async function runCoreShadow(): Promise<void> {
   } finally { clearTimeout(timer); }
 }
 
-// TFC: the real exported parser judges both feeds, so header mapping,
-// deduplication, defaults and every record field are consumed semantics,
-// not a replica. Record values (identities included) are compared in
-// memory only; the detail carries counts, field names and classes.
-const TFC_FIELDS = ['srNo', 'region', 'district', 'city', 'collegeId', 'collegeType', 'courseId',
-  'collegeName', 'courseName', 'courseType', 'challanId', 'cnic', 'name', 'rollOrCode',
-  'traineeName', 'guardianName', 'courseAbbreviation', 'paymentType', 'admissionTuitionRegFee',
-  'pupilFee25Percent', 'pupilFee75Percent', 'instituteSecurity', 'otherFee', 'totalAmount',
-  'headOfficeTotal', 'instituteTotal', 'expiryDate', 'accountNumber', 'challanCreatedBy',
-  'challanStatus', 'challanPaymentDate'] as const;
-export function compareTfc(publicData: unknown, source: any, bundleMs?: number): string {
-  if (!Array.isArray(source?.data) || !Array.isArray(source?.rowMeta) || source.rowMeta.length !== source.data.length)
-    return `private shadow metadata unavailable · ${metaLabel(source?.meta)}${readSecs(source, bundleMs)}`;
-  const meta: ShadowRowMeta[] = source.rowMeta;
-  const hidden = meta.filter((m) => m.hidden).length;
-  const filtered = meta.filter((m) => !m.hidden && m.filtered).length;
-  const pub: any[] = Array.isArray(publicData) ? publicData : [];
-  const a = parseGoogleSheetRawToTfcChallans(pub) as any[];
-  const b = parseGoogleSheetRawToTfcChallans(source.data) as any[];
-  const d = diffRecords(a, b, TFC_FIELDS);
-  // Reported, not gating: header shape (stray far columns widen the private
-  // grid) and whether differing date text still means the same instant —
-  // the current feed may serialise dates differently from sheet display.
-  const headA: any[] = Array.isArray(pub[0]) ? pub[0] : [], headB: any[] = Array.isArray(source.data[0]) ? source.data[0] : [];
-  let headerDiffs = 0;
-  for (let i = 0; i < Math.max(headA.length, headB.length); i++)
-    if (String(headA[i] ?? '') !== String(headB[i] ?? '')) headerDiffs++;
-  let dateDiffs = 0, sameInstant = 0;
-  for (let i = 0; i < Math.min(a.length, b.length); i++)
-    for (const f of ['expiryDate', 'challanPaymentDate']) if (a[i][f] !== b[i][f]) {
-      dateDiffs++;
-      const ta = new Date(a[i][f]).getTime(), tb = new Date(b[i][f]).getTime();
-      if (!isNaN(ta) && ta === tb) sameInstant++;
-    }
-  const identity = (rows: any[], f: string) => new Set(rows.map((r) => r[f]).filter(Boolean)).size;
-  return `private shadow ${d.first ? 'mismatch' : 'exact-consumed'} · records ${a.length}/${b.length}`
-    + ` · identity challan ${identity(a, 'challanId')}/${identity(b, 'challanId')} cnic ${identity(a, 'cnic')}/${identity(b, 'cnic')}`
-    + ` · rows ${pub.length}/${source.data.length} · hidden ${hidden} filtered ${filtered} (kept, as current feed)`
-    + ` · header width ${headA.length}/${headB.length} diffs ${headerDiffs}`
-    + (dateDiffs ? ` · date text diffs ${dateDiffs} (same instant ${sameInstant})` : '')
-    + diffLabel(d) + ` · ${metaLabel(source.meta)}${readSecs(source, bundleMs)}`;
-}
-let tfcShadowStarted = false;
-// Called after a successful public TFC load, un-awaited. Once per page
-// session (reload to retest), no retry loop; a load with no session PIN
-// makes no call and does not consume the one check.
-export async function shadowTfc(publicData: unknown): Promise<void> {
-  if (tfcShadowStarted) return;
-  const pin = getSessionPin();
-  if (!pin) return;
-  tfcShadowStarted = true;
-  const snapshot = JSON.parse(JSON.stringify(publicData));
-  recordDataDetail('tfc', 'private shadow checking…');
-  const started = Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 120000);
-  try {
-    const { json } = await appsScriptPost('readSources', { sources: ['tfc'], fresh: true }, { pin, signal: controller.signal });
-    if (getSessionPin() !== pin) return; // locked/relogged mid-check: never rewrite cleared health
-    const source = json?.sources?.['tfc'], duration = Date.now() - started;
-    recordDataDetail('tfc', json?.success && source?.ok
-      ? compareTfc(snapshot, source, duration) : unavailableLabel(source, duration));
-  } catch {
-    if (getSessionPin() === pin)
-      recordDataDetail('tfc', `private shadow ${controller.signal.aborted ? 'timed out' : 'unavailable'} · meta unknown${secs(Date.now() - started)}`);
-  } finally { clearTimeout(timer); }
-}

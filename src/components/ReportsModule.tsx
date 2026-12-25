@@ -3423,6 +3423,8 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       {activeReportTab === 'TFC_CHALLAN_HUB' && (
         <TfcChallanHub
           darkMode={darkMode}
+          isAdmin={isAuthUnlocked}
+          onUnlock={onUnlock}
           customGvtiwLogo={customGvtiwLogo}
           customTevtaLogo={customTevtaLogo}
           customGopLogo={customGopLogo}

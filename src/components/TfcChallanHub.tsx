@@ -7,6 +7,7 @@ import {
   COURSE_TITLE_MAP,
   getStoredTfcChallans,
   saveStoredTfcChallans,
+  clearStoredTfcChallans,
   parseGoogleSheetRawToTfcChallans,
   classifyOtherFee,
   getNetCashBookReceiptAmount,
@@ -23,7 +24,8 @@ import { TfcCourseMultiSelect } from './TfcCourseMultiSelect';
 import { formatPKR, formatCNIC, formatPakistaniDate, downloadCSVContent, reportFaceLine } from '../lib/formatters';
 import { getDataHealth, hasCache, recordDataProblem, recordDataSuccess } from '../lib/dataHealth';
 import { DataHealthBanner } from './DataHealthPanel';
-import { shadowTfc } from '../lib/privateShadow';
+import { readPrivateSource, privateMemoAgeMs, invalidatePrivateMemo } from '../lib/privateTransport';
+import { PinLockScreen } from './PinLockScreen';
 import { generateReceiptsRegisterPdf, generateHardCashBookPdf, generateDistributionOverviewPdf } from '../lib/tfcPdfGenerator';
 import {
   Building2,
@@ -52,11 +54,12 @@ import {
   X,
 } from 'lucide-react';
 
-export const BOP_TFC_WEB_APP_URL =
-  'https://script.google.com/macros/s/AKfycbw-Nfgfs9FnoQtbpS8o_NmlJoJRCNjAYB6kDehbJY1mqi5HNMek3cc_OHFNj_bdcS5tQg/exec';
-
 interface TfcChallanHubProps {
   darkMode: boolean;
+  /** Build C: TFC is admin-only. Guest (default) loads nothing and
+   *  sees the Master-PIN lock; deny is also enforced server-side. */
+  isAdmin?: boolean;
+  onUnlock?: (typedPin: string, role: 'admin' | 'guest') => void;
   customGvtiwLogo?: string | null;
   customTevtaLogo?: string | null;
   customGopLogo?: string | null;
@@ -187,6 +190,8 @@ const COURSE_SORT_PRIORITY: Record<string, number> = {
 
 export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
   darkMode,
+  isAdmin = false,
+  onUnlock,
   customGvtiwLogo,
   customTevtaLogo,
   customGopLogo,
@@ -194,7 +199,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
   activeSubTab: controlledSubTab,
   onSubTabChange,
 }) => {
-  const [rawChallans, setChallans] = useState<TfcChallanRecord[]>(() => getStoredTfcChallans());
+  const [rawChallans, setChallans] = useState<TfcChallanRecord[]>(() => (isAdmin ? getStoredTfcChallans() : []));
   // Paid guard: only exact Paid enters any TFC report; anything else is excluded + warned.
   const challans = useMemo(() => rawChallans.filter((c) => (c.challanStatus || '').trim().toLowerCase() === 'paid'), [rawChallans]);
   const nonPaidChallans = useMemo(() => rawChallans.filter((c) => (c.challanStatus || '').trim().toLowerCase() !== 'paid'), [rawChallans]);
@@ -237,35 +242,37 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
   const [receiptsPrintSignal, setReceiptsPrintSignal] = useState<number>(0);
   const [feeRegisterPrintSignal, setFeeRegisterPrintSignal] = useState<number>(0);
 
-  // Live fetch from Google Sheet backend (tab: BOP_TFC_RAW)
+  // Private fetch (Build C): authenticated readSources 'tfc', admin
+  // only — a guest session makes no TFC request at all, and the
+  // backend also denies guest by role + Script Property. On open a
+  // memo older than 60 s (or none) reads fresh, as Build B screens
+  // do; the manual Sync button is always fresh. Failure keeps
+  // last-good; there is no public fallback anymore.
   const fetchGoogleSheetData = useCallback(async (isManualRefresh = false) => {
+    if (!isAdmin) return;
     setIsLoadingBackend(true);
     try {
-      const response = await fetch(BOP_TFC_WEB_APP_URL, {
-        method: 'GET',
-        redirect: 'follow',
-      });
-      if (!response.ok) {
-        throw new Error(`Server returned HTTP ${response.status}`);
+      const age = privateMemoAgeMs('tfc');
+      const result = await readPrivateSource('tfc', { fresh: isManualRefresh || age === null || age > 60000 });
+      if (!result.ok) {
+        throw new Error((result as { error?: string }).error === 'TFC_GUEST_DENIED' ? 'TFC is admin-only' : 'Private TFC read failed — last good data kept');
       }
-      const result = await response.json();
-      if (!result.success || !Array.isArray(result.data)) {
-        throw new Error(result.error || 'Invalid data format received from Web App');
+      if (!Array.isArray(result.source?.data)) {
+        invalidatePrivateMemo('tfc');
+        throw new Error('Invalid data format received from private TFC read');
       }
 
-      const parsedRecords = parseGoogleSheetRawToTfcChallans(result.data);
+      const parsedRecords = parseGoogleSheetRawToTfcChallans(result.source.data);
       if (parsedRecords.length > 0) {
         setChallans(parsedRecords);
-        saveStoredTfcChallans(parsedRecords); recordDataSuccess('tfc', parsedRecords.length);
-        // Shadow proof only (this feed stays displayed): once per page
-        // session, un-awaited, Data Health detail only.
-        void shadowTfc(result.data);
+        saveStoredTfcChallans(parsedRecords); recordDataSuccess('tfc', parsedRecords.length, result.readAt);
         setBackendSyncStatus({
           lastSyncTime: new Date().toLocaleTimeString(),
           success: true,
           message: `Synced ${parsedRecords.length} challans from BOP_TFC_RAW Google Sheet`,
         });
       } else {
+        invalidatePrivateMemo('tfc');
         recordDataProblem('tfc', { hasCache: hasCache('gvtiw_tfc_challans_v5', 'gvtiw_tfc_challans_v4'), seed: true, error: 'Google Sheet returned 0 trainee rows' });
         setBackendSyncStatus({
           lastSyncTime: getDataHealth().find((x) => x.id === 'tfc')?.lastSuccessAt ? new Date(getDataHealth().find((x) => x.id === 'tfc')!.lastSuccessAt!).toLocaleString('en-GB') : 'Not recorded',
@@ -278,17 +285,25 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
       setBackendSyncStatus({
         lastSyncTime: getDataHealth().find((x) => x.id === 'tfc')?.lastSuccessAt ? new Date(getDataHealth().find((x) => x.id === 'tfc')!.lastSuccessAt!).toLocaleString('en-GB') : 'Not recorded',
         success: false,
-        message: err.message || 'Failed to connect to Google Sheet Web App',
+        message: err.message || 'Failed to load TFC from the private route',
       });
     } finally {
       setIsLoadingBackend(false);
     }
-  }, []);
+  }, [isAdmin]);
 
-  // Fetch immediately on mount
+  // Fetch on mount / on upgrade to admin. A guest mount loads
+  // nothing and purges any TFC cache an earlier admin session on
+  // this browser left behind (Lock already clears it; this is the
+  // belt to that braces).
   useEffect(() => {
-    fetchGoogleSheetData(false);
-  }, [fetchGoogleSheetData]);
+    if (isAdmin) {
+      fetchGoogleSheetData(false);
+    } else {
+      setChallans([]);
+      clearStoredTfcChallans();
+    }
+  }, [isAdmin, fetchGoogleSheetData]);
 
   // Copy helper
   const handleCopy = (text: string, id: string) => {
@@ -1709,6 +1724,29 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
     window.print();
   };
 
+  if (!isAdmin) {
+    return (
+      <div className={`rounded-2xl border shadow-xl overflow-hidden p-6 ${darkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-900'}`}>
+        <h2 className="text-lg font-black tracking-tight">BOP Fee Challan Hub — Admin Only</h2>
+        <p className="mt-1 text-sm font-semibold opacity-80">
+          TFC records contain trainee CNIC details, so the guest view does not load them.
+          Enter the Master PIN to open the Fee Challan Hub.
+        </p>
+        {onUnlock && (
+          <div className="mt-4">
+            <PinLockScreen
+              darkMode={darkMode}
+              customGvtiwLogo={customGvtiwLogo}
+              onUnlock={onUnlock}
+              adminOnly
+              title="BOP Fee Challan Hub Authentication"
+            />
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       className={`rounded-2xl border shadow-xl overflow-hidden ${
@@ -1751,7 +1789,7 @@ export const TfcChallanHub: React.FC<TfcChallanHubProps> = ({
               onClick={() => fetchGoogleSheetData(true)}
               disabled={isLoadingBackend}
               className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
-              title="Fetch live records from Google Sheet tab: BOP_TFC_RAW"
+              title="Fetch records via the private route (BOP_TFC_RAW tab)"
             >
               <RefreshCw className={`w-3.5 h-3.5 text-emerald-200 ${isLoadingBackend ? 'animate-spin' : ''}`} />
               <span>{isLoadingBackend ? 'Syncing Backend...' : 'Sync Google Sheet'}</span>

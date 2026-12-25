@@ -1,12 +1,13 @@
 // Truthful data-source status. Metadata only: no figures or personal data.
+import { isGuestSession } from './appsScriptApi';
 export type DataSourceState = 'live' | 'stale' | 'failed' | 'seed';
 export interface DataSourceHealth {
   id: string; label: string; required: boolean; state: DataSourceState;
   lastSuccessAt: string | null; lastAttemptAt: string | null;
   rowCount: number | null; message: string;
   // Shadow proof lives apart from message: each sync rewrites
-  // message to plain "Live" and must not erase the check. (Build B
-  // retired the core shadows; TFC's still runs until Build C.)
+  // message to plain "Live" and must not erase the check. (Builds
+  // B and C retired the core and TFC shadows.)
   // Counts/classes only, never figures. The health key keeps its
   // gvtiw_live_ prefix, so Lock still clears it with the other caches.
   shadowDetail: string | null; shadowCheckedAt: string | null;
@@ -89,6 +90,17 @@ function healthBase(): DataSourceHealth[] {
       source.message = 'Last good data — not refreshed yet this session';
     }
     source.label = label;
+    if (id === 'tfc' && isGuestSession()) {
+      // Build C guest deny: TFC is admin-only, so a guest session
+      // sees no TFC counts, times or route detail and no alarm —
+      // however the persisted record was left by an admin session.
+      source.state = 'seed'; source.lastSuccessAt = null; source.lastAttemptAt = null;
+      source.rowCount = null; source.shadowDetail = null; source.shadowCheckedAt = null;
+      source.routeDetail = null; source.routeCheckedAt = null;
+      source.attemptedThisSession = false; source.problemThisSession = false; source.refreshing = false;
+      source.message = 'Admin only — not loaded for guest';
+      return source;
+    }
     // TFC is the BOP_TFC_RAW sheet tab, never portal-live; an unattempted
     // load is not seed data in use, and a good load is LOADED, not live.
     if (id === 'tfc' && !source.lastAttemptAt) source.message = 'BOP_TFC_RAW sheet tab — not portal-live; not loaded yet';

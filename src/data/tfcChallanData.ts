@@ -536,6 +536,13 @@ export function getStoredTfcChallans(): TfcChallanRecord[] {
   return INITIAL_TFC_PORTAL_CHALLANS;
 }
 
+export function clearStoredTfcChallans(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEY_TFC_CHALLANS);
+    localStorage.removeItem('gvtiw_tfc_challans_v4');
+  } catch {}
+}
+
 export function saveStoredTfcChallans(records: TfcChallanRecord[]): void {
   try {
     localStorage.setItem(STORAGE_KEY_TFC_CHALLANS, JSON.stringify(records));
