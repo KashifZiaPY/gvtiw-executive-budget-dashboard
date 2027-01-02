@@ -1167,6 +1167,9 @@ export interface GeneralReportExportParams {
   numericColIndices: number[]; // 1-indexed column indices that represent numbers
   totalFormulas?: { [colIdx: number]: string };
   filename: string;
+  /** Optional statement logo (data URI) placed in the header band above the table. */
+  logoDataUri?: string;
+  logoAspect?: number;
 }
 
 export async function exportGeneralReportExcel(p: GeneralReportExportParams): Promise<void> {
@@ -1190,6 +1193,16 @@ export async function exportGeneralReportExcel(p: GeneralReportExportParams): Pr
   t2.font = { name: 'Arial', size: 10, bold: true, color: { argb: COLORS.WHITE } };
   t2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.NAVY_HEADER } };
   t2.alignment = { horizontal: 'center', vertical: 'middle' };
+
+  // Statement logo in the blank header band (row 3), left-aligned; table untouched.
+  if (p.logoDataUri) {
+    const base64 = p.logoDataUri.replace(/^data:image\/png;base64,/, '');
+    const imgId = wb.addImage({ base64, extension: 'png' });
+    const logoHeight = 30;
+    const logoWidth = Math.round(logoHeight * (p.logoAspect || 1));
+    ws.getRow(3).height = 34;
+    ws.addImage(imgId, { tl: { col: 0, row: 2 }, ext: { width: logoWidth, height: logoHeight } });
+  }
 
   // Headers
   const hRow = ws.getRow(4);

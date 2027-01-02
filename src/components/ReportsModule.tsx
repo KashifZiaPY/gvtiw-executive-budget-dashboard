@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { withDataWarning } from '../lib/dataHealth';
+import { FBR_LOGO_DATA_URI, FBR_LOGO_ASPECT, PRA_LOGO_DATA_URI, PRA_LOGO_ASPECT } from '../lib/taxLogos';
 import { isCancelledVoucher } from '../lib/voucherStatus';
 import {
   INITIAL_MASTER_VOUCHERS,
@@ -73,8 +74,6 @@ import {
   Filter,
   X,
   Sparkles,
-  Landmark,
-  Receipt,
 } from 'lucide-react';
 import { AccountHeadDisplay, parseAccountHead } from './AccountHeadTag';
 import { DirectorReconciliationReport } from './DirectorReconReport';
@@ -1051,9 +1050,13 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
             <h1 style="font-size: 13px; font-weight: 900; color: #0b3d2e; margin: 0; text-transform: uppercase; letter-spacing: 0.5px;">
               GOVT. VOCATIONAL TRAINING INSTITUTE (W) SAMANABAD, FAISALABAD
             </h1>
-            <h2 style="font-size: 11px; font-weight: 900; color: #065f46; margin: 2px 0 0 0; text-transform: uppercase; letter-spacing: 0.3px;">
-              ${mainReportTitle}
-            </h2>
+            <div style="display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 2px;">
+              ${isFbrTab ? `<img src="${FBR_LOGO_DATA_URI}" alt="FBR Pakistan logo" style="height: 26px; width: auto; object-fit: contain;" />` : ''}
+              ${isPraTab ? `<img src="${PRA_LOGO_DATA_URI}" alt="Punjab Revenue Authority logo" style="height: 26px; width: auto; object-fit: contain;" />` : ''}
+              <h2 style="font-size: 11px; font-weight: 900; color: #065f46; margin: 0; text-transform: uppercase; letter-spacing: 0.3px;">
+                ${mainReportTitle}
+              </h2>
+            </div>
             <div style="font-size: 8px; font-weight: 800; color: #475569; margin: 2px 0 0 0; text-transform: uppercase; letter-spacing: 0.5px;">
               ${subTitle}
             </div>
@@ -2149,6 +2152,8 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           rows,
           numericColIndices: [8, 9, 10, 11, 12, 13],
           filename: `GVTIW_FBR_Monthly_Withholding_Statement_${new Date().toISOString().slice(0, 10)}.xlsx`,
+          logoDataUri: FBR_LOGO_DATA_URI,
+          logoAspect: FBR_LOGO_ASPECT,
         });
         return;
       }
@@ -2195,6 +2200,8 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           rows,
           numericColIndices: [8, 9, 10, 11, 12, 13],
           filename: `GVTIW_PRA_Monthly_Sales_Tax_Statement_${new Date().toISOString().slice(0, 10)}.xlsx`,
+          logoDataUri: PRA_LOGO_DATA_URI,
+          logoAspect: PRA_LOGO_ASPECT,
         });
         return;
       }
@@ -2900,8 +2907,8 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           }`}>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <div className="p-1.5 rounded-lg bg-purple-600/20 text-purple-600 dark:text-purple-400">
-                  <Landmark className="w-5 h-5" />
+                <div className="shrink-0 rounded-lg bg-white px-1.5 py-1 shadow-sm ring-1 ring-slate-200 dark:ring-slate-600">
+                  <img src={FBR_LOGO_DATA_URI} alt="FBR Pakistan logo" className="h-9 w-auto object-contain" />
                 </div>
                 <div>
                   <h3 className="text-sm font-black uppercase tracking-wide text-slate-900 dark:text-white">
@@ -3141,8 +3148,8 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           }`}>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <div className="p-1.5 rounded-lg bg-amber-600/20 text-amber-600 dark:text-amber-400">
-                  <Receipt className="w-5 h-5" />
+                <div className="shrink-0 rounded-lg bg-white px-1.5 py-1 shadow-sm ring-1 ring-slate-200 dark:ring-slate-600">
+                  <img src={PRA_LOGO_DATA_URI} alt="Punjab Revenue Authority logo" className="h-9 w-auto object-contain" />
                 </div>
                 <div>
                   <h3 className="text-sm font-black uppercase tracking-wide text-slate-900 dark:text-white">
